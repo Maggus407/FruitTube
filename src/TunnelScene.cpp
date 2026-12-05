@@ -155,8 +155,8 @@ void addRibbon (const std::vector<LinePoint>& line, bool closed, Colour colour, 
         const auto nx = -ty * point.halfWidth;
         const auto ny = tx * point.halfWidth;
 
-        vertices.push_back ({ (point.x + nx) / aspect, point.y + ny, colour.r, colour.g, colour.b, point.alpha, -1.0f });
-        vertices.push_back ({ (point.x - nx) / aspect, point.y - ny, colour.r, colour.g, colour.b, point.alpha, 1.0f });
+        vertices.push_back ({ (point.x + nx) / aspect, point.y + ny, colour.r, colour.g, colour.b, point.alpha, -1.0f, 0.0f });
+        vertices.push_back ({ (point.x - nx) / aspect, point.y - ny, colour.r, colour.g, colour.b, point.alpha, 1.0f, 0.0f });
     }
 
     const auto segments = closed ? n : n - 1;
@@ -167,6 +167,30 @@ void addRibbon (const std::vector<LinePoint>& line, bool closed, Colour colour, 
         const auto b = base + (std::uint32_t) (2 * ((i + 1) % n));
 
         indices.insert (indices.end(), { a, a + 1, b, a + 1, b + 1, b });
+    }
+}
+
+/** Appends the solid area of a filled shape: its points come in pairs facing each other
+    (i and n-1-i), and a band of two triangles joins each pair to the next. */
+void addSheet (const std::vector<LinePoint>& line, Colour colour, float opacity, float aspect,
+               std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices)
+{
+    const auto n = (std::uint32_t) line.size();
+
+    if (n < 4)
+        return;
+
+    const auto base = (std::uint32_t) vertices.size();
+
+    for (const auto& point : line)
+        vertices.push_back ({ point.x / aspect, point.y, colour.r, colour.g, colour.b, opacity, 0.0f, 1.0f });
+
+    for (std::uint32_t i = 0; i + 1 < n / 2; ++i)
+    {
+        const auto a = base + i;         // one side, this pair
+        const auto b = base + n - 1 - i; // the other side, this pair
+
+        indices.insert (indices.end(), { a, a + 1, b, a + 1, b - 1, b });
     }
 }
 
@@ -189,6 +213,7 @@ TunnelScene::TunnelScene()
         flying.slice.points.reserve (mostPoints);
 
     live.slice.points.reserve (mostPoints);
+    history.points.reserve (mostPoints);
     peak.points.reserve (mostPoints);
 }
 
@@ -213,6 +238,7 @@ void TunnelScene::clear()
     count = 0;
     sinceLastSlice = 1.0f;
     live.slice.points.clear();
+    history.points.clear();
     peak.points.clear();
 }
 
@@ -250,7 +276,9 @@ bool TunnelScene::advance (double seconds, float speed)
 
     sinceLastSlice = std::min (sinceLastSlice - spacing, spacing);
 
-    if (live.slice.points.size() < 2)
+    const auto& source = history.points.size() >= 2 ? history : live.slice;
+
+    if (source.points.size() < 2)
         return false;
 
     // Leave a copy of the live shape behind; it drifts to the back from here on.
@@ -265,8 +293,9 @@ bool TunnelScene::advance (double seconds, float speed)
 
     flying.mode = live.mode;
     flying.age = sinceLastSlice;
-    flying.slice.closed = live.slice.closed;
-    flying.slice.points.assign (live.slice.points.begin(), live.slice.points.end());
+    flying.slice.closed = source.closed;
+    flying.slice.filled = source.filled;
+    flying.slice.points.assign (source.points.begin(), source.points.end());
     return true;
 }
 
@@ -355,8 +384,10 @@ void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPix
         addRing (1.0f, zAtAge (age), 0.20f * (1.0f - 0.6f * age) * fade);
     }
 
-    // Scales and markers on the front end, behind the sound.
+    // The sound. A filled shape is a dark solid sheet with a bright line around it; sheets
+    // hide what was drawn before them, so everything goes from the far end to the near end.
     const auto frontZ = zAtAge (0.0f);
+    const Colour sheetColour { 0.020f, 0.026f, 0.060f };
 
     const auto addFrontLine = [&] (const Slice& slice, Colour colour, float opacity, float thickness)
     {
@@ -371,11 +402,7 @@ void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPix
         addRibbon (line, slice.closed, colour, aspect, vertices, indices);
     };
 
-    for (const auto& guide : guideLines)
-        addFrontLine (guide, wallColour, 1.0f, 0.6f);
-
-    // The sound itself: the history from the back to the front, then the live shape.
-    const auto addSlice = [&] (const FlyingSlice& flying, float age, float thickness)
+    const auto addSlice = [&] (const FlyingSlice& flying, float age, float thickness, bool sheet, bool outline)
     {
         const auto fade = ageFade (age) * sliceOpacity (flying.mode);
 
@@ -388,14 +415,42 @@ void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPix
         for (const auto& point : flying.slice.points)
             add (point.x, point.y, z, point.intensity * fade, thickness * sliceThickness (flying.mode));
 
-        addRibbon (line, flying.slice.closed, sliceColour (flying.mode, age), aspect, vertices, indices);
+        // The sheet melts away together with its line at the back end.
+        if (sheet && flying.slice.filled)
+            addSheet (line, sheetColour, 0.9f * (1.0f - smoothstep (0.7f, 1.0f, age)), aspect, vertices, indices);
+
+        if (outline)
+            addRibbon (line, flying.slice.closed, sliceColour (flying.mode, age), aspect, vertices, indices);
     };
 
-    for (int i = 0; i < count; ++i)
-        addSlice (sliceAt (i), sliceAt (i).age, 1.0f);
+    // Everything on the front end. The scales go between the live sheet and its line,
+    // so the shape cannot hide them.
+    const auto addFront = [&]
+    {
+        addSlice (live, 0.0f, 1.6f, true, false);
 
-    addSlice (live, 0.0f, 1.6f);
-    addFrontLine (peak, { 0.90f, 0.96f, 1.00f }, 0.7f, 0.6f);
+        for (const auto& guide : guideLines)
+            addFrontLine (guide, wallColour, 1.0f, 0.6f);
+
+        addSlice (live, 0.0f, 1.6f, false, true);
+        addFrontLine (peak, { 0.90f, 0.96f, 1.00f }, 0.7f, 0.6f);
+    };
+
+    // Seen from the front half, the front end is the near end; from behind it is the far end.
+    if (std::cos (camera.yaw) >= 0.0f)
+    {
+        for (int i = 0; i < count; ++i)
+            addSlice (sliceAt (i), sliceAt (i).age, 1.0f, true, true);
+
+        addFront();
+    }
+    else
+    {
+        addFront();
+
+        for (int i = count - 1; i >= 0; --i)
+            addSlice (sliceAt (i), sliceAt (i).age, 1.0f, true, true);
+    }
 }
 
 } // namespace capsule

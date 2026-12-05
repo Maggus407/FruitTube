@@ -46,12 +46,13 @@ private:
     std::atomic<float>* speedParameter = nullptr;
     std::atomic<float>* sensitivityParameter = nullptr;
     std::atomic<float>* detailParameter = nullptr;
+    std::atomic<float>* smoothingParameter = nullptr;
 
     juce::OpenGLContext context;
     std::unique_ptr<juce::OpenGLShaderProgram> shader;
     juce::String shaderError;
     unsigned int vertexBuffer = 0, indexBuffer = 0;
-    int positionAttribute = -1, colourAttribute = -1, edgeAttribute = -1;
+    int positionAttribute = -1, colourAttribute = -1, edgeAttribute = -1, coverAttribute = -1;
 
     // Written by the mouse on the message thread, read on the OpenGL thread.
     std::atomic<float> cameraYaw { capsule::Camera().yaw };

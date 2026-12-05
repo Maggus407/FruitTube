@@ -10,14 +10,17 @@ const char* const vertexShaderSource = R"(
 attribute vec2 position;
 attribute vec4 colour;
 attribute float edge;
+attribute float cover;
 
 varying vec4 vColour;
 varying float vEdge;
+varying float vCover;
 
 void main()
 {
     vColour = colour;
     vEdge = edge;
+    vCover = cover;
     gl_Position = vec4 (position, 0.0, 1.0);
 }
 )";
@@ -25,13 +28,18 @@ void main()
 const char* const fragmentShaderSource = R"(
 varying vec4 vColour;
 varying float vEdge;
+varying float vCover;
 
 void main()
 {
     // Solid core with a narrow soft rim: sharp lines that are still antialiased.
     float e = vEdge * vEdge;
     float softness = 1.0 - e * e;
-    gl_FragColor = vec4 (vColour.rgb, vColour.a * softness);
+    float strength = vColour.a * softness;
+
+    // Colour already multiplied by its strength. With cover 0 it is only added to the
+    // picture (glow); with cover 1 it also dims what is behind it by the same amount (solid).
+    gl_FragColor = vec4 (vColour.rgb * strength, strength * vCover);
 }
 )";
 
@@ -66,7 +74,8 @@ TunnelRenderer::TunnelRenderer (CapsuleScopeProcessor& p)
       modeParameter (p.apvts.getRawParameterValue ("mode")),
       speedParameter (p.apvts.getRawParameterValue ("speed")),
       sensitivityParameter (p.apvts.getRawParameterValue ("sensitivity")),
-      detailParameter (p.apvts.getRawParameterValue ("detail"))
+      detailParameter (p.apvts.getRawParameterValue ("detail")),
+      smoothingParameter (p.apvts.getRawParameterValue ("smoothing"))
 {
     const auto windowSize = (size_t) capsule::SliceAnalyzer::maxWindowSize;
     windowLeft.assign (windowSize, 0.0f);
@@ -384,6 +393,7 @@ void TunnelRenderer::newOpenGLContextCreated()
         positionAttribute = glGetAttribLocation (id, "position");
         colourAttribute = glGetAttribLocation (id, "colour");
         edgeAttribute = glGetAttribLocation (id, "edge");
+        coverAttribute = glGetAttribLocation (id, "cover");
 
         glGenBuffers (1, &vertexBuffer);
         glGenBuffers (1, &indexBuffer);
@@ -483,6 +493,10 @@ void TunnelRenderer::renderOpenGL()
     // The detail choices are 1024, 2048, ... in order.
     analyzer.setFftSize (capsule::SliceAnalyzer::minFftSize << juce::jlimit (0, 4, juce::roundToInt (detailParameter->load())));
 
+    // The smoothing choices are off, then 1/12, 1/6 and 1/3 octave.
+    constexpr std::array<float, 4> smoothingOctaves { 0.0f, 1.0f / 12.0f, 1.0f / 6.0f, 1.0f / 3.0f };
+    analyzer.setSmoothing (smoothingOctaves[(size_t) juce::jlimit (0, 3, juce::roundToInt (smoothingParameter->load()))]);
+
     // The history moves on first, so the copy it takes is the shape of the previous frame;
     // then the live shape is worked out afresh, every frame.
     scene.advance (elapsed, speed);
@@ -490,9 +504,15 @@ void TunnelRenderer::renderOpenGL()
     analyzer.analyze (mode, windowLeft.data(), windowRight.data(), gain, elapsed, scene.liveSlice (mode));
 
     if (frequencyMode)
+    {
         analyzer.peakOutline (scene.peakSlice());
+        analyzer.historyOutline (scene.historySlice());
+    }
     else
+    {
         scene.peakSlice().points.clear();
+        scene.historySlice().points.clear();
+    }
 
     updateReadout (frequencyMode, gain);
     updateGuides (frequencyMode, sensitivityDb);
@@ -506,7 +526,7 @@ void TunnelRenderer::renderOpenGL()
     glDisable (GL_DEPTH_TEST);
     glDisable (GL_CULL_FACE);
     glEnable (GL_BLEND);
-    glBlendFunc (GL_SRC_ALPHA, GL_ONE); // additive: overlapping lines glow
+    glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA); // see the fragment shader: glow and solid in one pass
 
     shader->use();
 
@@ -529,10 +549,11 @@ void TunnelRenderer::renderOpenGL()
     enable (positionAttribute, 2, offsetof (capsule::Vertex, x));
     enable (colourAttribute, 4, offsetof (capsule::Vertex, r));
     enable (edgeAttribute, 1, offsetof (capsule::Vertex, edge));
+    enable (coverAttribute, 1, offsetof (capsule::Vertex, cover));
 
     glDrawElements (GL_TRIANGLES, (GLsizei) indices.size(), GL_UNSIGNED_INT, nullptr);
 
-    for (const auto attribute : { positionAttribute, colourAttribute, edgeAttribute })
+    for (const auto attribute : { positionAttribute, colourAttribute, edgeAttribute, coverAttribute })
         if (attribute >= 0)
             glDisableVertexAttribArray ((GLuint) attribute);
 

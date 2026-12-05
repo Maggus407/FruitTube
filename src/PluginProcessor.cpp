@@ -40,6 +40,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout CapsuleScopeProcessor::creat
         juce::ParameterID { "detail", 1 }, "Detail",
         juce::StringArray { "1024", "2048", "4096", "8192", "16384" }, 2));
 
+    // Frequency mode: how wide a stretch of neighbouring frequencies the drawn outline is averaged over.
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "smoothing", 1 }, "Smoothing",
+        juce::StringArray { "Off", "1/12 oct", "1/6 oct", "1/3 oct" }, 1));
+
     return layout;
 }
 

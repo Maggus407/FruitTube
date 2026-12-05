@@ -14,7 +14,8 @@ struct Vertex
 {
     float x, y;
     float r, g, b, a;
-    float edge; // -1 / +1 across the width of a line, used for soft edges
+    float edge;  // -1 / +1 across the width of a line, used for soft edges
+    float cover; // 0 = glows: adds its light to what is behind it; 1 = solid: hides what is behind it
 };
 
 /** Where the viewer stands: orbiting the middle of the capsule, always looking at it. */
@@ -41,11 +42,12 @@ struct ScreenPoint
 
     The capsule is a tube of radius 1 along the z axis. The newest shape sits at the
     front end and follows the sound live; copies of it drift toward the back end as
-    history. Pure geometry, no GPU code. */
+    history. Filled shapes are solid, so the nearer ones hide those behind them.
+    Pure geometry, no GPU code. */
 class TunnelScene
 {
 public:
-    static constexpr int maxSlices = 64;         // history shapes along the capsule
+    static constexpr int maxSlices = 48;         // history shapes along the capsule
     static constexpr float travelSeconds = 1.6f; // front end to back end at speed 1
 
     TunnelScene();
@@ -56,6 +58,10 @@ public:
 
     /** The shape at the front end. Refill it every frame. */
     Slice& liveSlice (Mode mode);
+
+    /** What the live shape leaves behind as history. Fill it in to give the history a calmer
+        shape than the live one; while it is empty, the live shape itself is copied. */
+    Slice& historySlice() { return history; }
 
     /** A thin second outline at the front end, for the peak hold. Empty = not drawn. */
     Slice& peakSlice() { return peak; }
@@ -97,6 +103,7 @@ private:
     int count = 0;
 
     FlyingSlice live;
+    Slice history;
     Slice peak;
     std::vector<Slice> guideLines;
 

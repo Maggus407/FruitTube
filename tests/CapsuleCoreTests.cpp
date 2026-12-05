@@ -224,6 +224,73 @@ int main()
         check (width (peak) < 0.05f, "peak hold: a few seconds later it has sunk away");
     }
 
+    // Frequency mode: smoothing and the calmer outline for the history
+    {
+        std::mt19937 rng (99);
+        std::uniform_real_distribution<float> random (-0.25f, 0.25f);
+        Stereo noise;
+        for (int i = 0; i < n; ++i)
+            noise.left[(size_t) i] = noise.right[(size_t) i] = random (rng);
+
+        // How much the right-hand side of the outline zigzags.
+        const auto zigzag = [] (const Slice& slice)
+        {
+            auto total = 0.0f;
+            for (size_t i = 1; i < slice.points.size() / 2; ++i)
+                total += std::abs (slice.points[i].x - slice.points[i - 1].x);
+            return total;
+        };
+
+        const auto tone = tones ({ { 1000.0f, 0.5f } });
+        auto calmer = true;
+        auto oneBulge = true;
+        auto sameReadout = true;
+        auto previous = 1.0e9f;
+        auto plainDb = 0.0f;
+
+        for (const auto octaves : { 0.0f, 1.0f / 12.0f, 1.0f / 6.0f, 1.0f / 3.0f })
+        {
+            SliceAnalyzer analyzer;
+            analyzer.setSampleRate (sampleRate);
+            analyzer.setSmoothing (octaves);
+
+            const auto roughness = zigzag (feed (analyzer, Mode::frequency, noise, 0.8));
+            calmer = calmer && roughness < previous * 0.8f;
+            previous = roughness;
+
+            analyzer.reset();
+            const auto shape = feed (analyzer, Mode::frequency, tone, 0.8);
+            oneBulge = oneBulge && countBulges (shape) == 1 && maxOf (shape, [] (const Point& p) { return p.x; }) > 0.3f;
+
+            auto hz = 0.0;
+            auto left = 0.0f, right = 0.0f;
+            analyzer.readout (analyzer.getScale().yForFrequency (1000.0), 1.0f, hz, left, right);
+            plainDb = octaves > 0.0f ? plainDb : left;
+            sameReadout = sameReadout && std::abs (left - plainDb) < 1.0e-4f;
+        }
+
+        check (calmer, "smoothing: each step from Off to 1/3 octave makes a noisy outline clearly calmer");
+        check (oneBulge, "smoothing: a single tone stays a single clear bulge at every setting");
+        check (sameReadout, "smoothing: the level read at 1 kHz is the same at every setting");
+
+        SliceAnalyzer analyzer;
+        analyzer.setSampleRate (sampleRate);
+        analyzer.setFftSize (SliceAnalyzer::maxFftSize);
+        const auto live = feed (analyzer, Mode::frequency, noise, 0.8);
+
+        Slice history, peak;
+        analyzer.historyOutline (history);
+        analyzer.peakOutline (peak);
+        check (live.filled && history.filled && history.closed && ! peak.filled
+                   && (int) history.points.size() == 2 * SliceAnalyzer::historyBands
+                   && zigzag (history) < 0.5f * zigzag (live) && insideUnitCircle (history),
+               "history: its outline is solid, has fewer points and is calmer than the live one");
+
+        const auto trace = run (Mode::phase, tone);
+        const auto spikes = run (Mode::spikes, tone);
+        check (! trace.filled && ! spikes.filled, "phase and spikes: outlines only, nothing solid");
+    }
+
     // Phase mode
     {
         const auto mono = run (Mode::phase, sine (440.0f, 1.0f, 1.0f));
@@ -318,7 +385,7 @@ int main()
             analyzer.analyze (Mode::phase, mono.left.data(), mono.right.data(), 1.0f, 1.0 / 60.0, scene.liveSlice (Mode::phase));
         }
 
-        check (copies > 300, "capsule: the live shape keeps leaving copies behind");
+        check (copies > TunnelScene::maxSlices * 5, "capsule: the live shape keeps leaving copies behind");
         check (scene.getNumSlices() > TunnelScene::maxSlices * 2 / 3 && scene.getNumSlices() <= TunnelScene::maxSlices,
                "capsule: history stays filled, never over capacity");
 
@@ -331,6 +398,8 @@ int main()
                         && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
                            { return std::isfinite (v.x) && std::isfinite (v.y) && v.a >= 0.0f && v.a <= 1.0f; });
         check (! vertices.empty() && indices.size() % 3 == 0 && valid, "capsule: mesh is well formed");
+        check (std::none_of (vertices.begin(), vertices.end(), [] (const Vertex& v) { return v.cover > 0.0f; }),
+               "capsule: a phase trace is all glow, nothing solid");
 
         check (std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v) { return std::abs (v.x) <= 1.0f && std::abs (v.y) <= 1.0f; }),
                "capsule: the default view shows the whole capsule");
@@ -373,7 +442,7 @@ int main()
         scene.clear();
         check (scene.getNumSlices() == 0, "capsule: clear empties the history");
 
-        // Highest detail with scales and peak line: the most there is to draw.
+        // Highest detail with scales, peak line and solid history: the most there is to draw.
         analyzer.setFftSize (SliceAnalyzer::maxFftSize);
         scene.guides().resize (2);
         analyzer.getScale().levelOutline (-12.0f, 0.0f, 0.2f, scene.guides()[0]);
@@ -383,16 +452,50 @@ int main()
             scene.advance (1.0 / 60.0, 1.0f);
             analyzer.analyze (Mode::frequency, mono.left.data(), mono.right.data(), 1.0f, 1.0 / 60.0, scene.liveSlice (Mode::frequency));
             analyzer.peakOutline (scene.peakSlice());
+            analyzer.historyOutline (scene.historySlice());
         }
 
+        const auto wellFormed = [&]
+        {
+            return indices.size() % 3 == 0
+                && std::all_of (indices.begin(), indices.end(), [&] (std::uint32_t i) { return i < vertices.size(); })
+                && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
+                   { return std::isfinite (v.x) && std::isfinite (v.y) && v.a >= 0.0f && v.a <= 1.0f; });
+        };
+        const auto insideView = [&]
+        {
+            return std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v) { return std::abs (v.x) <= 1.0f && std::abs (v.y) <= 1.0f; });
+        };
+
+        // Every point of a solid shape gives one sheet vertex and two line vertices.
+        const auto solidVertices = [&] { return (size_t) std::count_if (vertices.begin(), vertices.end(), [] (const Vertex& v) { return v.cover > 0.0f; }); };
+        const auto historyPoints = (size_t) scene.getNumSlices() * SliceAnalyzer::historyBands * 2;
+        const auto livePoints = (size_t) SliceAnalyzer::maxBands * 2;
+
         scene.build (camera, aspect, 544.0f, vertices, indices);
-        check (scene.getNumSlices() > TunnelScene::maxSlices * 2 / 3
-                   && vertices.size() > (size_t) scene.getNumSlices() * SliceAnalyzer::maxBands * 4
-                   && indices.size() % 3 == 0
-                   && std::all_of (indices.begin(), indices.end(), [&] (std::uint32_t i) { return i < vertices.size(); })
-                   && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
-                      { return std::isfinite (v.x) && std::isfinite (v.y) && std::abs (v.x) <= 1.0f && std::abs (v.y) <= 1.0f && v.a >= 0.0f && v.a <= 1.0f; }),
-               "capsule: at the highest detail the mesh is complete, well formed and inside the view");
+        const auto fromFront = vertices.size();
+        check (scene.getNumSlices() > TunnelScene::maxSlices * 2 / 3 && wellFormed() && insideView()
+                   && solidVertices() > (historyPoints + livePoints) * 9 / 10 && solidVertices() <= historyPoints + livePoints
+                   && vertices.size() > (historyPoints + livePoints) * 3 * 9 / 10,
+               "capsule: at the highest detail the mesh is complete, well formed and inside the view, with solid history");
+
+        // From the front the live shape is nearest and so comes last; from behind it comes first.
+        const auto liveSheetStartsAt = [&]
+        {
+            for (size_t i = 0; i + livePoints <= vertices.size(); ++i)
+                if (vertices[i].cover > 0.0f && std::all_of (vertices.begin() + (std::ptrdiff_t) i, vertices.begin() + (std::ptrdiff_t) (i + livePoints),
+                                                             [] (const Vertex& v) { return v.cover > 0.0f; }))
+                    return i;
+
+            return vertices.size();
+        };
+        const auto liveFromFront = liveSheetStartsAt();
+
+        Camera behind = camera;
+        behind.yaw = 3.0f;
+        scene.build (behind, aspect, 544.0f, vertices, indices);
+        check (wellFormed() && vertices.size() == fromFront && liveSheetStartsAt() < liveFromFront,
+               "capsule: seen from behind, the same shapes are drawn in the opposite order");
     }
 
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);

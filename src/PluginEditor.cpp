@@ -78,18 +78,31 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
     speedSlider.setTooltip ("Wie schnell der Verlauf nach hinten wandert.");
     sensitivitySlider.setTooltip (juce::String::fromUTF8 ("Macht nur das Bild gr\xc3\xb6\xc3\x9f" "er oder kleiner. Der Ton bleibt gleich."));
 
-    // The choices come from the parameter, so the box always offers what the plugin understands.
-    if (auto* detail = p.apvts.getParameter ("detail"))
-        detailBox.addItemList (detail->getAllValueStrings(), 1);
+    // The choices come from the parameter, so a box always offers what the plugin understands.
+    const auto setUpChoice = [this, &p, &setUpLabel] (juce::ComboBox& box, juce::Label& label, const juce::String& name,
+                                                       const char* parameterId, const juce::String& tooltip,
+                                                       std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>& attachment)
+    {
+        if (auto* parameter = p.apvts.getParameter (parameterId))
+            box.addItemList (parameter->getAllValueStrings(), 1);
 
-    detailBox.setColour (juce::ComboBox::backgroundColourId, barColour.brighter (0.12f));
-    detailBox.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
-    detailBox.setColour (juce::ComboBox::textColourId, juce::Colours::white.withAlpha (0.85f));
-    detailBox.setTooltip (juce::String::fromUTF8 ("Frequency: Messwerte pro Spektrum (FFT-Gr\xc3\xb6\xc3\x9f" "e). "
-                                                  "Mehr = feinere Frequenzen, reagiert aber tr\xc3\xa4ger."));
-    addAndMakeVisible (detailBox);
-    setUpLabel (detailLabel, "Detail");
-    detailAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "detail", detailBox);
+        box.setColour (juce::ComboBox::backgroundColourId, barColour.brighter (0.12f));
+        box.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+        box.setColour (juce::ComboBox::textColourId, juce::Colours::white.withAlpha (0.85f));
+        box.setTooltip (tooltip);
+        addAndMakeVisible (box);
+        setUpLabel (label, name);
+        attachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, parameterId, box);
+    };
+
+    setUpChoice (detailBox, detailLabel, "Detail", "detail",
+                 juce::String::fromUTF8 ("Frequency: Messwerte pro Spektrum (FFT-Gr\xc3\xb6\xc3\x9f" "e). "
+                                         "Mehr = feinere Frequenzen, reagiert aber tr\xc3\xa4ger."),
+                 detailAttachment);
+    setUpChoice (smoothingBox, smoothingLabel, "Smooth", "smoothing",
+                 juce::String::fromUTF8 ("Frequency: gl\xc3\xa4ttet die Kurve \xc3\xbc" "ber Bruchteile einer Oktave. "
+                                         "Off = jede Spitze sichtbar. Die Mausanzeige bleibt ungegl\xc3\xa4ttet."),
+                 smoothingAttachment);
 
     modeDescription.setJustificationType (juce::Justification::centred);
     modeDescription.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.8f));
@@ -100,8 +113,8 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
     modeAttachment.sendInitialUpdate();
 
     setResizable (true, true);
-    setResizeLimits (620, 360, 1920, 1400);
-    setSize (760, 600);
+    setResizeLimits (760, 360, 1920, 1400);
+    setSize (840, 620);
 }
 
 void CapsuleScopeEditor::showMode (int index)
@@ -124,7 +137,7 @@ void CapsuleScopeEditor::resized()
     modeDescription.setBounds (area.removeFromBottom (descriptionHeight).reduced (12, 0));
     tunnel.setBounds (area);
 
-    auto buttons = bar.removeFromLeft (juce::jmin (270, bar.getWidth() / 2));
+    auto buttons = bar.removeFromLeft (juce::jmin (250, bar.getWidth() / 2));
     const auto buttonWidth = buttons.getWidth() / (int) modeButtons.size();
 
     for (auto& button : modeButtons)
@@ -133,6 +146,10 @@ void CapsuleScopeEditor::resized()
     bar.removeFromLeft (14);
     detailLabel.setBounds (bar.removeFromLeft (40));
     detailBox.setBounds (bar.removeFromLeft (76));
+
+    bar.removeFromLeft (12);
+    smoothingLabel.setBounds (bar.removeFromLeft (50));
+    smoothingBox.setBounds (bar.removeFromLeft (92));
 
     bar.removeFromLeft (14);
     auto speedArea = bar.removeFromLeft (bar.getWidth() / 2);

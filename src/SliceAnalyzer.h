@@ -27,6 +27,7 @@ struct Slice
 {
     std::vector<Point> points;
     bool closed = false; // true: the last point connects back to the first
+    bool filled = false; // true: point i and point size-1-i face each other and the area between them is solid
 };
 
 /** Where frequencies and levels land in the frequency-mode picture. The drawing, the
@@ -73,6 +74,8 @@ public:
     static constexpr int defaultFftSize = 4096;
     static constexpr int timeWindow = 2048; // phase and spikes look at this many samples
     static constexpr int maxBands = 512;    // frequency mode: bands per side at most
+    static constexpr int historyBands = 96; // frequency mode: bands per side of the calmer outline for the history
+    static constexpr float historySmoothingOctaves = 1.0f / 6.0f;
     static constexpr int numTracePoints = 256;
     static constexpr int numSpikeBins = 72;
 
@@ -87,6 +90,10 @@ public:
     int getFftSize() const { return fftSize; }
     int getNumBands() const { return numBands; } // per side
 
+    /** Frequency mode: the drawn outline is averaged over this width (in octaves) around
+        each frequency, which calms a spiky spectrum. 0 = off. The readout is not affected. */
+    void setSmoothing (float octaves) { smoothingOctaves = octaves > 0.0f ? octaves : 0.0f; }
+
     void reset();
 
     /** left/right must each hold maxWindowSize samples, oldest first.
@@ -97,7 +104,11 @@ public:
 
     /** Frequency mode: the highest level each band reached lately, in the same layout
         as the slice from analyze(). */
-    void peakOutline (Slice& out) const;
+    void peakOutline (Slice& out);
+
+    /** Frequency mode: the slice from analyze() again, but with fewer points and smoothed
+        more, for the copies that travel down the capsule. */
+    void historyOutline (Slice& out);
 
     /** Frequency mode: what is being drawn at height y. Returns false outside the picture.
         The levels are in dBFS (a full-scale sine reads 0), without sensitivity and tilt;
@@ -116,12 +127,14 @@ private:
     void fft();
     void powerSpectrum (const float* samples, std::vector<float>& power);
     float bandPower (const std::vector<float>& power, int band) const;
-    void outline (const std::vector<float>& right, const std::vector<float>& left, Slice& out) const;
+    void smoothed (const std::vector<float>& level, float octaves, std::vector<float>& result);
+    void outline (const std::vector<float>& right, const std::vector<float>& left, float octaves, int bandsToDraw, Slice& out);
 
     double sampleRate = 48000.0;
     FrequencyScale scale;
     int fftSize = defaultFftSize;
     int numBands = 0;
+    float smoothingOctaves = 0.0f;
 
     std::vector<float> window;
     std::vector<std::complex<float>> twiddles; // for maxFftSize; smaller sizes skip entries
@@ -132,6 +145,8 @@ private:
     std::vector<float> bandLo, bandHi, bandHz, bandY;
     std::vector<float> levelL, levelR;
     std::vector<float> peakL, peakR, peakHeldL, peakHeldR;
+    std::vector<float> drawnL, drawnR; // scratch: the levels after smoothing
+    std::vector<double> runningPower;  // scratch for smoothed()
 
     std::array<float, numSpikeBins> spikeLevel {}, spikePeak {};
 };

@@ -25,6 +25,10 @@ Frequency mode is built for reading values, not just watching:
 - Move the mouse over the front circle to read the frequency there and the level of the
   left and right channel in dBFS. Sensitivity does not change the numbers.
 - A thin pale outline holds the highest level of the last moments (peak hold).
+- **Smooth** averages the drawn outline over 1/12, 1/6 or 1/3 octave, or not at all (Off).
+  The mouse readout always shows the unsmoothed level.
+- The shapes are solid: nearer ones hide those behind them, like a waterfall plot. The history
+  uses a calmer outline with fewer points, so the full detail stays at the front where you read it.
 
 ## Installing in FL Studio (Windows)
 

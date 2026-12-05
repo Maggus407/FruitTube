@@ -104,8 +104,10 @@ SliceAnalyzer::SliceAnalyzer()
         twiddles[k] = { (float) std::cos (angle), (float) std::sin (angle) };
     }
 
-    for (auto* perBand : { &bandLo, &bandHi, &bandHz, &bandY, &levelL, &levelR, &peakL, &peakR, &peakHeldL, &peakHeldR })
+    for (auto* perBand : { &bandLo, &bandHi, &bandHz, &bandY, &levelL, &levelR, &peakL, &peakR, &peakHeldL, &peakHeldR, &drawnL, &drawnR })
         perBand->assign ((size_t) maxBands, 0.0f);
+
+    runningPower.assign ((size_t) maxBands + 1, 0.0);
 
     updateWindow();
     updateBands();
@@ -305,29 +307,74 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
         follow (bandPower (powerR, b), bandHz[i], levelR[i], peakR[i], peakHeldR[i]);
     }
 
-    outline (levelR, levelL, out);
+    outline (levelR, levelL, smoothingOctaves, numBands, out);
+    out.filled = true;
 }
 
-// Up the right-hand side (right channel), then back down the left (left channel).
-void SliceAnalyzer::outline (const std::vector<float>& right, const std::vector<float>& left, Slice& out) const
+// Averages each band with its neighbours within the given width. The average is taken on
+// the power, as analyzers do, so a single tone keeps a sensible height instead of sinking
+// into the silence around it.
+void SliceAnalyzer::smoothed (const std::vector<float>& level, float octaves, std::vector<float>& result)
 {
-    out.closed = true;
-    out.points.resize ((size_t) numBands * 2);
+    const auto bandsPerOctave = (float) numBands / (float) std::log2 (scale.maxHz / scale.minHz);
+    const auto reach = (int) std::lround (0.5f * octaves * bandsPerOctave); // bands to each side
+
+    if (reach < 1)
+    {
+        std::copy_n (level.begin(), numBands, result.begin());
+        return;
+    }
+
+    // A level is a position on the dB range, so this is its power relative to the floor.
+    constexpr double levelToBels = -FrequencyScale::floorDb / 10.0;
+
+    for (int b = 0; b < numBands; ++b)
+        runningPower[(size_t) b + 1] = runningPower[(size_t) b] + std::pow (10.0, (double) level[(size_t) b] * levelToBels);
 
     for (int b = 0; b < numBands; ++b)
     {
-        const auto i = (size_t) b;
-        const auto y = bandY[i];
+        const auto first = std::max (b - reach, 0);
+        const auto last = std::min (b + reach, numBands - 1);
+        const auto mean = (runningPower[(size_t) last + 1] - runningPower[(size_t) first]) / (double) (last - first + 1);
 
-        // The level doubles as brightness, so silent bands are invisible.
-        out.points[i] = { FrequencyScale::xFor (right[i], y), y, right[i] };
-        out.points[(size_t) (2 * numBands - 1 - b)] = { -FrequencyScale::xFor (left[i], y), y, left[i] };
+        result[(size_t) b] = (float) std::clamp (std::log10 (mean) / levelToBels, 0.0, 1.0);
     }
 }
 
-void SliceAnalyzer::peakOutline (Slice& out) const
+// Up the right-hand side (right channel), then back down the left (left channel).
+// bandsToDraw points per side, picked evenly from the bands.
+void SliceAnalyzer::outline (const std::vector<float>& right, const std::vector<float>& left,
+                             float octaves, int bandsToDraw, Slice& out)
 {
-    outline (peakR, peakL, out);
+    smoothed (right, octaves, drawnR);
+    smoothed (left, octaves, drawnL);
+
+    const auto count = std::min (bandsToDraw, numBands);
+
+    out.closed = true;
+    out.filled = false;
+    out.points.resize ((size_t) count * 2);
+
+    for (int j = 0; j < count; ++j)
+    {
+        const auto band = (size_t) std::min ((int) (((float) j + 0.5f) * (float) numBands / (float) count), numBands - 1);
+        const auto y = bandY[band];
+
+        // The level doubles as brightness, so silent bands are invisible.
+        out.points[(size_t) j] = { FrequencyScale::xFor (drawnR[band], y), y, drawnR[band] };
+        out.points[(size_t) (2 * count - 1 - j)] = { -FrequencyScale::xFor (drawnL[band], y), y, drawnL[band] };
+    }
+}
+
+void SliceAnalyzer::peakOutline (Slice& out)
+{
+    outline (peakR, peakL, smoothingOctaves, numBands, out);
+}
+
+void SliceAnalyzer::historyOutline (Slice& out)
+{
+    outline (levelR, levelL, std::max (smoothingOctaves, historySmoothingOctaves), historyBands, out);
+    out.filled = true;
 }
 
 bool SliceAnalyzer::readout (float y, float gain, double& hz, float& dbLeft, float& dbRight) const
@@ -357,6 +404,7 @@ void SliceAnalyzer::analyzePhase (const float* left, const float* right, float g
     const auto start = timeWindow - numTracePoints * stride;
 
     out.closed = false;
+    out.filled = false;
     out.points.resize ((size_t) numTracePoints);
 
     for (int i = 0; i < numTracePoints; ++i)
@@ -398,6 +446,7 @@ void SliceAnalyzer::analyzeSpikes (const float* left, const float* right, float 
         spikeLevel[b] = std::max (spikePeak[b], spikeLevel[b] * decay);
 
     out.closed = true;
+    out.filled = false;
     out.points.resize ((size_t) numSpikeBins);
 
     for (int b = 0; b < numSpikeBins; ++b)
