@@ -10,6 +10,7 @@ namespace
 {
 constexpr float pi = 3.14159265358979323846f;
 constexpr float invSqrt2 = 0.70710678118654752440f;
+constexpr float floorDb = -66.0f; // frequency mode: quietest level that is still drawn
 
 // In-place iterative radix-2 FFT. data.size() must be a power of two.
 void fft (std::vector<std::complex<float>>& data)
@@ -167,8 +168,6 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
 {
     powerSpectrum (left, powerL);
     powerSpectrum (right, powerR);
-
-    constexpr float floorDb = -66.0f;
 
     const auto toLevel = [gain] (float power, float tiltDb)
     {

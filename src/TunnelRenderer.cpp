@@ -143,9 +143,10 @@ void TunnelRenderer::openGLContextClosing()
     shader.reset();
 }
 
-void TunnelRenderer::pullAudio()
+int TunnelRenderer::pullAudio()
 {
     const auto windowSize = (int) windowLeft.size();
+    auto total = 0;
 
     for (;;)
     {
@@ -153,6 +154,8 @@ void TunnelRenderer::pullAudio()
 
         if (count <= 0)
             break;
+
+        total += count;
 
         const auto append = [windowSize, count] (std::vector<float>& window, const std::vector<float>& incoming)
         {
@@ -164,6 +167,8 @@ void TunnelRenderer::pullAudio()
         append (windowLeft, incomingLeft);
         append (windowRight, incomingRight);
     }
+
+    return total;
 }
 
 void TunnelRenderer::renderOpenGL()
@@ -183,7 +188,14 @@ void TunnelRenderer::renderOpenGL()
     const auto elapsed = now - lastFrameTime;
     lastFrameTime = now;
 
-    pullAudio();
+    // A stopped host stops sending audio. Without this the last sound would be drawn forever.
+    secondsWithoutAudio = pullAudio() > 0 ? 0.0 : secondsWithoutAudio + elapsed;
+
+    if (secondsWithoutAudio > 0.15)
+    {
+        std::fill (windowLeft.begin(), windowLeft.end(), 0.0f);
+        std::fill (windowRight.begin(), windowRight.end(), 0.0f);
+    }
 
     const auto mode = (capsule::Mode) juce::jlimit (0, 2, juce::roundToInt (modeParameter->load()));
     const auto speed = speedParameter->load();

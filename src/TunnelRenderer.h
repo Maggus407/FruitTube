@@ -21,7 +21,7 @@ private:
     void renderOpenGL() override;
     void openGLContextClosing() override;
 
-    void pullAudio();
+    int pullAudio();
 
     CapsuleScopeProcessor& processor;
     std::atomic<float>* modeParameter = nullptr;
@@ -41,6 +41,7 @@ private:
     std::vector<std::uint32_t> indices;
     std::vector<float> windowLeft, windowRight, incomingLeft, incomingRight;
     double lastFrameTime = 0.0;
+    double secondsWithoutAudio = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TunnelRenderer)
 };
