@@ -89,9 +89,10 @@ jobs:
         env:
           SOUNDPLUGIN_TOKEN: ${{ secrets.SOUNDPLUGIN_TOKEN }}
         run: |
-          version=$(cat packages/release-windows/build/release-version.txt)
-          for platform in macos linux; do
-            test "$(cat "packages/release-$platform/build/release-version.txt")" = "$version"
+          version_file=packages/release-linux/build/release-version.txt
+          version=$(cat "$version_file")
+          for platform in windows macos; do
+            diff --strip-trailing-cr "$version_file" "packages/release-$platform/build/release-version.txt"
           done
           git log -1 --format=%s | cut -c1-300 > notes.txt
           scripts/publish-release.sh capsulescope "$version" notes.txt \
