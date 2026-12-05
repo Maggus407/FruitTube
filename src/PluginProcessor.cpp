@@ -35,6 +35,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout CapsuleScopeProcessor::creat
         juce::NormalisableRange<float> (-12.0f, 24.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
+    // Frequency mode: samples per spectrum. More = finer frequency detail, slower reaction.
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "detail", 1 }, "Detail",
+        juce::StringArray { "1024", "2048", "4096", "8192", "16384" }, 2));
+
     return layout;
 }
 

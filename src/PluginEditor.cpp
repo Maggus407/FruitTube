@@ -11,7 +11,7 @@ juce::String modeText (int mode)
 {
     switch (mode)
     {
-        case 0:  return juce::String::fromUTF8 ("Frequency: Bass unten, H\xc3\xb6hen oben. Breite rechts = rechter Kanal, links = linker Kanal.");
+        case 0:  return juce::String::fromUTF8 ("Frequency: Bass unten, H\xc3\xb6hen oben. Breite rechts = rechter Kanal, links = linker Kanal. Maus zeigt Hz und dB.");
         case 1:  return juce::String::fromUTF8 ("Phase: Stereobild. Senkrechte Linie = Mono, je breiter desto mehr Stereo, waagerecht = gegenphasig.");
         default: return juce::String::fromUTF8 ("Spikes: Pegel je Richtung. Zacken nach oben/unten = Mono, zur Seite = Stereo.");
     }
@@ -52,15 +52,8 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
         addAndMakeVisible (button);
     }
 
-    const auto setUpSlider = [this] (juce::Slider& slider, juce::Label& label, const juce::String& name)
+    const auto setUpLabel = [this] (juce::Label& label, const juce::String& name)
     {
-        slider.setSliderStyle (juce::Slider::LinearHorizontal);
-        slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        slider.setColour (juce::Slider::trackColourId, accentColour.darker (0.35f));
-        slider.setColour (juce::Slider::thumbColourId, accentColour);
-        slider.setPopupDisplayEnabled (true, true, this);
-        addAndMakeVisible (slider);
-
         label.setText (name, juce::dontSendNotification);
         label.setJustificationType (juce::Justification::centredLeft);
         label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.65f));
@@ -68,11 +61,35 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
         addAndMakeVisible (label);
     };
 
+    const auto setUpSlider = [this, &setUpLabel] (juce::Slider& slider, juce::Label& label, const juce::String& name)
+    {
+        slider.setSliderStyle (juce::Slider::LinearHorizontal);
+        slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        slider.setColour (juce::Slider::trackColourId, accentColour.darker (0.35f));
+        slider.setColour (juce::Slider::thumbColourId, accentColour);
+        slider.setPopupDisplayEnabled (true, true, this);
+        addAndMakeVisible (slider);
+        setUpLabel (label, name);
+    };
+
     setUpSlider (speedSlider, speedLabel, "Speed");
     setUpSlider (sensitivitySlider, sensitivityLabel, "Sensitivity");
 
     speedSlider.setTooltip ("Wie schnell der Verlauf nach hinten wandert.");
     sensitivitySlider.setTooltip (juce::String::fromUTF8 ("Macht nur das Bild gr\xc3\xb6\xc3\x9f" "er oder kleiner. Der Ton bleibt gleich."));
+
+    // The choices come from the parameter, so the box always offers what the plugin understands.
+    if (auto* detail = p.apvts.getParameter ("detail"))
+        detailBox.addItemList (detail->getAllValueStrings(), 1);
+
+    detailBox.setColour (juce::ComboBox::backgroundColourId, barColour.brighter (0.12f));
+    detailBox.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    detailBox.setColour (juce::ComboBox::textColourId, juce::Colours::white.withAlpha (0.85f));
+    detailBox.setTooltip (juce::String::fromUTF8 ("Frequency: Messwerte pro Spektrum (FFT-Gr\xc3\xb6\xc3\x9f" "e). "
+                                                  "Mehr = feinere Frequenzen, reagiert aber tr\xc3\xa4ger."));
+    addAndMakeVisible (detailBox);
+    setUpLabel (detailLabel, "Detail");
+    detailAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "detail", detailBox);
 
     modeDescription.setJustificationType (juce::Justification::centred);
     modeDescription.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.8f));
@@ -83,7 +100,7 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
     modeAttachment.sendInitialUpdate();
 
     setResizable (true, true);
-    setResizeLimits (480, 360, 1920, 1400);
+    setResizeLimits (620, 360, 1920, 1400);
     setSize (760, 600);
 }
 
@@ -107,13 +124,17 @@ void CapsuleScopeEditor::resized()
     modeDescription.setBounds (area.removeFromBottom (descriptionHeight).reduced (12, 0));
     tunnel.setBounds (area);
 
-    auto buttons = bar.removeFromLeft (juce::jmin (300, bar.getWidth() / 2));
+    auto buttons = bar.removeFromLeft (juce::jmin (270, bar.getWidth() / 2));
     const auto buttonWidth = buttons.getWidth() / (int) modeButtons.size();
 
     for (auto& button : modeButtons)
         button.setBounds (buttons.removeFromLeft (buttonWidth));
 
-    bar.removeFromLeft (16);
+    bar.removeFromLeft (14);
+    detailLabel.setBounds (bar.removeFromLeft (40));
+    detailBox.setBounds (bar.removeFromLeft (76));
+
+    bar.removeFromLeft (14);
     auto speedArea = bar.removeFromLeft (bar.getWidth() / 2);
     bar.removeFromLeft (8);
 

@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <initializer_list>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace capsule;
@@ -15,7 +17,7 @@ using namespace capsule;
 namespace
 {
 constexpr double sampleRate = 48000.0;
-constexpr int n = SliceAnalyzer::windowSize;
+constexpr int n = SliceAnalyzer::maxWindowSize;
 constexpr float twoPi = 6.28318530717958647692f;
 
 int failures = 0;
@@ -48,24 +50,61 @@ Stereo sine (float hz, float leftGain, float rightGain)
     return s;
 }
 
-Slice run (Mode mode, const Stereo& signal, float gain = 1.0f)
-{
-    SliceAnalyzer analyzer;
-    analyzer.setSampleRate (sampleRate);
-
-    Slice slice;
-    for (int i = 0; i < 20; ++i) // let the smoothing settle
-        analyzer.analyze (mode, signal.left.data(), signal.right.data(), gain, 1.0 / 25.0, slice);
-
-    return slice;
-}
-
 float maxOf (const Slice& slice, const std::function<float (const Point&)>& value)
 {
     auto result = -1.0e9f;
     for (const auto& p : slice.points)
         result = std::max (result, value (p));
     return result;
+}
+
+// Both channels: the sum of the given tones, each with its own peak amplitude.
+Stereo tones (std::initializer_list<std::pair<float, float>> hzAndAmplitude)
+{
+    Stereo s;
+
+    for (const auto& [hz, amplitude] : hzAndAmplitude)
+        for (int i = 0; i < n; ++i)
+            s.left[(size_t) i] += amplitude * std::sin (twoPi * hz * (float) i / (float) sampleRate);
+
+    s.right = s.left;
+    return s;
+}
+
+// Feeds the same window again and again for the given time, 25 times per second.
+Slice feed (SliceAnalyzer& analyzer, Mode mode, const Stereo& signal, double seconds, float gain = 1.0f)
+{
+    Slice slice;
+    for (int i = 0; i < (int) std::lround (seconds * 25.0); ++i)
+        analyzer.analyze (mode, signal.left.data(), signal.right.data(), gain, 1.0 / 25.0, slice);
+
+    return slice;
+}
+
+Slice run (Mode mode, const Stereo& signal, float gain = 1.0f, int fftSize = SliceAnalyzer::defaultFftSize)
+{
+    SliceAnalyzer analyzer;
+    analyzer.setSampleRate (sampleRate);
+    analyzer.setFftSize (fftSize);
+
+    return feed (analyzer, mode, signal, 0.8, gain); // long enough for the smoothing to settle
+}
+
+// How many separate bulges the right-hand side of a frequency outline has.
+int countBulges (const Slice& slice)
+{
+    const auto threshold = 0.75f * maxOf (slice, [] (const Point& p) { return p.x; });
+    auto bulges = 0;
+    auto inside = false;
+
+    for (size_t i = 0; i < slice.points.size() / 2; ++i)
+    {
+        const auto above = slice.points[i].x > threshold;
+        bulges += above && ! inside ? 1 : 0;
+        inside = above;
+    }
+
+    return bulges;
 }
 
 Point widest (const Slice& slice)
@@ -110,7 +149,79 @@ int main()
 
         const auto silence = run (Mode::frequency, sine (1000.0f, 0.0f, 0.0f));
         check (maxOf (silence, [] (const Point& p) { return std::abs (p.x); }) < 0.001f, "frequency: silence is flat");
-        check (leftOnly.closed && (int) leftOnly.points.size() == 2 * SliceAnalyzer::numBands, "frequency: closed outline, two points per band");
+        check (leftOnly.closed && leftOnly.points.size() % 2 == 0, "frequency: closed outline, the same number of points per side");
+    }
+
+    // Frequency mode: detail, scales and readout
+    {
+        auto pointsFollowDetail = true;
+        auto levelsReadTrue = true;
+
+        for (auto size = SliceAnalyzer::minFftSize; size <= SliceAnalyzer::maxFftSize; size *= 2)
+        {
+            SliceAnalyzer analyzer;
+            analyzer.setSampleRate (sampleRate);
+            analyzer.setFftSize (size);
+
+            const auto y = analyzer.getScale().yForFrequency (1000.0);
+            auto hz = 0.0;
+            auto left = 0.0f, right = 0.0f;
+
+            const auto loud = feed (analyzer, Mode::frequency, tones ({ { 1000.0f, 1.0f } }), 0.8);
+            levelsReadTrue = levelsReadTrue && analyzer.readout (y, 1.0f, hz, left, right)
+                          && std::abs (hz - 1000.0) < 1.0 && std::abs (left) < 2.0f && std::abs (right) < 2.0f;
+
+            // Sensitivity changes the picture but not the level that is read off it.
+            analyzer.reset();
+            feed (analyzer, Mode::frequency, tones ({ { 1000.0f, 0.1f } }), 0.8, 4.0f);
+            levelsReadTrue = levelsReadTrue && analyzer.readout (y, 4.0f, hz, left, right)
+                          && std::abs (left + 20.0f) < 2.0f && std::abs (right + 20.0f) < 2.0f;
+
+            pointsFollowDetail = pointsFollowDetail && analyzer.getFftSize() == size
+                              && (int) loud.points.size() == 2 * analyzer.getNumBands()
+                              && analyzer.getNumBands() == std::min (size / 16, SliceAnalyzer::maxBands);
+        }
+
+        check (pointsFollowDetail, "detail: every FFT size from 1024 to 16384 is accepted and sets the number of bands");
+        check (levelsReadTrue, "readout: a full-scale 1 kHz tone reads 0 dB and one at a tenth reads -20 dB, at every detail");
+
+        const auto pair = tones ({ { 1000.0f, 0.25f }, { 1060.0f, 0.25f } });
+        check (countBulges (run (Mode::frequency, pair, 1.0f, 1024)) == 1, "detail: at 1024, tones 60 Hz apart melt into one bulge");
+        check (countBulges (run (Mode::frequency, pair, 1.0f, 16384)) == 2, "detail: at 16384, tones 60 Hz apart are two bulges");
+
+        const FrequencyScale scale (sampleRate);
+        auto roundTrip = std::abs (scale.yForFrequency (scale.minHz) - FrequencyScale::bottomY) < 1.0e-4f
+                      && std::abs (scale.yForFrequency (scale.maxHz) - FrequencyScale::topY) < 1.0e-4f;
+
+        for (const auto hz : { 50.0, 440.0, 1000.0, 10000.0 })
+            roundTrip = roundTrip && std::abs (scale.frequencyForY (scale.yForFrequency (hz)) - hz) < hz * 1.0e-3
+                     && std::abs (FrequencyScale::dbFor (FrequencyScale::levelFor (-30.0f, 6.0f, hz), 6.0f, hz) + 30.0f) < 1.0e-3f;
+
+        check (roundTrip, "scale: frequency <-> height and level <-> width agree in both directions");
+
+        Slice line;
+        scale.levelOutline (-24.0f, 0.0f, 0.2f, line);
+        check (line.closed && insideUnitCircle (line)
+                   && std::abs (maxOf (line, [] (const Point& p) { return p.x; }) - maxOf (line, [] (const Point& p) { return -p.x; })) < 1.0e-5f,
+               "scale: a dB line is a closed, symmetric outline inside the circle");
+
+        // Peak hold: the peak line stays when the sound stops, then sinks.
+        SliceAnalyzer analyzer;
+        analyzer.setSampleRate (sampleRate);
+        feed (analyzer, Mode::frequency, tones ({ { 1000.0f, 0.5f } }), 0.8);
+
+        const Stereo quiet;
+        const auto width = [] (const Slice& slice) { return maxOf (slice, [] (const Point& p) { return p.x; }); };
+        Slice peak;
+
+        const auto liveAfterStop = feed (analyzer, Mode::frequency, quiet, 1.0);
+        analyzer.peakOutline (peak);
+        check (width (liveAfterStop) < 0.05f && width (peak) > 0.5f && peak.points.size() == liveAfterStop.points.size(),
+               "peak hold: one second after the sound stops the peak line is still there");
+
+        feed (analyzer, Mode::frequency, quiet, 4.0);
+        analyzer.peakOutline (peak);
+        check (width (peak) < 0.05f, "peak hold: a few seconds later it has sunk away");
     }
 
     // Phase mode
@@ -239,8 +350,49 @@ int main()
         }
         check (finite, "capsule: zoomed all the way in, the mesh stays sane from every angle");
 
+        // The mouse readout needs the way back from the screen to the front end.
+        auto backAgain = true;
+        for (int i = 0; i < 64; ++i)
+        {
+            Camera turned;
+            turned.distance = Camera::minDistance + 0.15f * (float) i;
+            turned.yaw = 0.1f * (float) i;
+            turned.pitch = Camera::maxPitch * std::sin (0.37f * (float) i);
+
+            const auto x = 0.9f * std::cos (0.7f * (float) i);
+            const auto y = 0.9f * std::sin (1.3f * (float) i);
+            const auto z = TunnelScene::zAtAge (0.0f);
+            const auto onScreen = TunnelScene::project (x, y, z, turned);
+
+            auto foundX = 0.0f, foundY = 0.0f;
+            backAgain = backAgain && TunnelScene::unproject (onScreen.x, onScreen.y, z, turned, foundX, foundY)
+                     && std::abs (foundX - x) < 1.0e-3f && std::abs (foundY - y) < 1.0e-3f;
+        }
+        check (backAgain, "capsule: a screen position leads back to the point on the front end that was drawn there");
+
         scene.clear();
         check (scene.getNumSlices() == 0, "capsule: clear empties the history");
+
+        // Highest detail with scales and peak line: the most there is to draw.
+        analyzer.setFftSize (SliceAnalyzer::maxFftSize);
+        scene.guides().resize (2);
+        analyzer.getScale().levelOutline (-12.0f, 0.0f, 0.2f, scene.guides()[0]);
+
+        for (int frame = 0; frame < 300; ++frame)
+        {
+            scene.advance (1.0 / 60.0, 1.0f);
+            analyzer.analyze (Mode::frequency, mono.left.data(), mono.right.data(), 1.0f, 1.0 / 60.0, scene.liveSlice (Mode::frequency));
+            analyzer.peakOutline (scene.peakSlice());
+        }
+
+        scene.build (camera, aspect, 544.0f, vertices, indices);
+        check (scene.getNumSlices() > TunnelScene::maxSlices * 2 / 3
+                   && vertices.size() > (size_t) scene.getNumSlices() * SliceAnalyzer::maxBands * 4
+                   && indices.size() % 3 == 0
+                   && std::all_of (indices.begin(), indices.end(), [&] (std::uint32_t i) { return i < vertices.size(); })
+                   && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
+                      { return std::isfinite (v.x) && std::isfinite (v.y) && std::abs (v.x) <= 1.0f && std::abs (v.y) <= 1.0f && v.a >= 0.0f && v.a <= 1.0f; }),
+               "capsule: at the highest detail the mesh is complete, well formed and inside the view");
     }
 
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);

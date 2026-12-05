@@ -29,44 +29,110 @@ struct Slice
     bool closed = false; // true: the last point connects back to the first
 };
 
+/** Where frequencies and levels land in the frequency-mode picture. The drawing, the
+    scales and the mouse readout all go through this, so they cannot disagree. */
+struct FrequencyScale
+{
+    static constexpr float floorDb = -66.0f; // quietest level that is still drawn
+    static constexpr float bottomY = -0.92f; // height of the lowest frequency
+    static constexpr float topY = 0.92f;     // height of the highest frequency
+
+    explicit FrequencyScale (double sampleRate = 48000.0);
+
+    float yForFrequency (double hz) const; // outside minHz..maxHz the result leaves bottomY..topY
+    double frequencyForY (float y) const;
+
+    /** Music carries less energy in the treble; the picture is tilted by 3 dB per octave
+        around 1 kHz so its top is not permanently thinner than its bottom. */
+    static float tiltDb (double hz);
+
+    /** How far out (0..1) a level of db dBFS is drawn at that frequency. */
+    static float levelFor (float db, float sensitivityDb, double hz);
+
+    /** The level in dBFS that is drawn that far out; the inverse of levelFor. */
+    static float dbFor (float level, float sensitivityDb, double hz);
+
+    /** Sideways position of a level at height y (right-hand side; negate for the left). */
+    static float xFor (float level, float y);
+
+    /** The closed line on which a level of db dBFS lies at every frequency. */
+    void levelOutline (float db, float sensitivityDb, float intensity, Slice& out) const;
+
+    double minHz = 30.0;
+    double maxHz = 18000.0;
+};
+
 /** Turns a window of stereo samples into a Slice. No allocation after construction
     as long as the same Slice objects are reused. */
 class SliceAnalyzer
 {
 public:
-    static constexpr int windowSize = 2048; // samples expected by analyze()
-    static constexpr int numBands = 64;     // frequency mode: bands per side
+    static constexpr int maxWindowSize = 16384; // samples expected by analyze()
+    static constexpr int minFftSize = 1024;
+    static constexpr int maxFftSize = maxWindowSize;
+    static constexpr int defaultFftSize = 4096;
+    static constexpr int timeWindow = 2048; // phase and spikes look at this many samples
+    static constexpr int maxBands = 512;    // frequency mode: bands per side at most
     static constexpr int numTracePoints = 256;
     static constexpr int numSpikeBins = 72;
 
     SliceAnalyzer();
 
     void setSampleRate (double newSampleRate);
+
+    /** Frequency mode: how many samples one spectrum covers. A power of two between
+        minFftSize and maxFftSize; larger separates neighbouring frequencies better
+        but follows changes more slowly. */
+    void setFftSize (int newSize);
+    int getFftSize() const { return fftSize; }
+    int getNumBands() const { return numBands; } // per side
+
     void reset();
 
-    /** left/right must each hold windowSize samples, oldest first.
+    /** left/right must each hold maxWindowSize samples, oldest first.
         gain is a linear factor applied to the display only.
         seconds is the time since the previous call; the smoothing follows real time,
         so the picture behaves the same at any frame rate. */
     void analyze (Mode mode, const float* left, const float* right, float gain, double seconds, Slice& out);
 
+    /** Frequency mode: the highest level each band reached lately, in the same layout
+        as the slice from analyze(). */
+    void peakOutline (Slice& out) const;
+
+    /** Frequency mode: what is being drawn at height y. Returns false outside the picture.
+        The levels are in dBFS (a full-scale sine reads 0), without sensitivity and tilt;
+        a band too quiet to be drawn reads -infinity. */
+    bool readout (float y, float gain, double& hz, float& dbLeft, float& dbRight) const;
+
+    const FrequencyScale& getScale() const { return scale; }
+
 private:
-    void analyzeFrequency (const float* left, const float* right, float gain, float steps, Slice& out);
+    void analyzeFrequency (const float* left, const float* right, float gain, double seconds, Slice& out);
     void analyzePhase (const float* left, const float* right, float gain, Slice& out);
     void analyzeSpikes (const float* left, const float* right, float gain, float steps, Slice& out);
 
+    void updateWindow();
     void updateBands();
+    void fft();
     void powerSpectrum (const float* samples, std::vector<float>& power);
     float bandPower (const std::vector<float>& power, int band) const;
+    void outline (const std::vector<float>& right, const std::vector<float>& left, Slice& out) const;
 
     double sampleRate = 48000.0;
+    FrequencyScale scale;
+    int fftSize = defaultFftSize;
+    int numBands = 0;
 
     std::vector<float> window;
+    std::vector<std::complex<float>> twiddles; // for maxFftSize; smaller sizes skip entries
     std::vector<std::complex<float>> fftBuffer;
     std::vector<float> powerL, powerR;
 
-    std::array<float, numBands> bandLo {}, bandHi {}, bandTiltDb {};
-    std::array<float, numBands> levelL {}, levelR {};
+    // One entry per band; only the first numBands are in use.
+    std::vector<float> bandLo, bandHi, bandHz, bandY;
+    std::vector<float> levelL, levelR;
+    std::vector<float> peakL, peakR, peakHeldL, peakHeldR;
+
     std::array<float, numSpikeBins> spikeLevel {}, spikePeak {};
 };
 

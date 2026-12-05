@@ -57,6 +57,13 @@ public:
     /** The shape at the front end. Refill it every frame. */
     Slice& liveSlice (Mode mode);
 
+    /** A thin second outline at the front end, for the peak hold. Empty = not drawn. */
+    Slice& peakSlice() { return peak; }
+
+    /** Faint helper lines at the front end: scales and markers. A point's intensity is
+        its opacity. Lines with fewer than two points are skipped. */
+    std::vector<Slice>& guides() { return guideLines; }
+
     void clear();
     int getNumSlices() const { return count; } // history only, without the live slice
 
@@ -69,6 +76,11 @@ public:
     static float zAtAge (float age);
 
     static ScreenPoint project (float x, float y, float z, const Camera& camera);
+
+    /** The reverse of project() for a point known to lie at depth z: finds the x and y
+        that land on the given screen position. Returns false when there is no such point
+        in front of the viewer. */
+    static bool unproject (float screenX, float screenY, float z, const Camera& camera, float& x, float& y);
 
 private:
     struct FlyingSlice
@@ -85,6 +97,8 @@ private:
     int count = 0;
 
     FlyingSlice live;
+    Slice peak;
+    std::vector<Slice> guideLines;
 
     float sinceLastSlice = 1.0f; // distance (in ages) travelled since the last history copy
     float ringPhase = 0.0f;

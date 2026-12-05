@@ -17,6 +17,15 @@ Three display modes, one active at a time:
 
 **Speed** sets how fast the history travels, **Sensitivity** scales the picture only.
 
+Frequency mode is built for reading values, not just watching:
+
+- **Detail** is the FFT size, 1024 to 16384 samples (default 4096). Higher separates
+  neighbouring frequencies better (up to 512 bands per side) but reacts more slowly.
+- Ticks on the rim mark 50 Hz to 10 kHz; faint lines mark -12, -24, -36 and -48 dB.
+- Move the mouse over the front circle to read the frequency there and the level of the
+  left and right channel in dBFS. Sensitivity does not change the numbers.
+- A thin pale outline holds the highest level of the last moments (peak hold).
+
 ## Installing in FL Studio (Windows)
 
 1. Copy the folder `CapsuleScope.vst3` into `C:\Program Files\Common Files\VST3\`.

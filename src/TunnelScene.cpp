@@ -93,6 +93,30 @@ struct Projector
         return { x1 * scale, y2 * scale, scale };
     }
 
+    // The reverse: the point at depth z that lands on the given screen position.
+    bool unproject (float screenX, float screenY, float z, float& x, float& y) const
+    {
+        // Every point on the line of sight is (screenX, screenY, -focalLength) * s, seen from the viewer.
+        const auto perStep = screenX * sinYaw - cosYaw * (screenY * sinPitch + focalLength * cosPitch);
+
+        if (std::abs (perStep) < 1.0e-6f)
+            return false;
+
+        const auto s = (z - cosYaw * cosPitch * distance) / perStep;
+
+        if (s <= 0.0f)
+            return false;
+
+        const auto x1 = screenX * s;
+        const auto y2 = screenY * s;
+        const auto z2 = distance - focalLength * s;
+        const auto z1 = z2 * cosPitch - y2 * sinPitch;
+
+        x = x1 * cosYaw - z1 * sinYaw;
+        y = y2 * cosPitch + z2 * sinPitch;
+        return true;
+    }
+
     float cosYaw, sinYaw, cosPitch, sinPitch, distance;
 };
 
@@ -159,10 +183,13 @@ TunnelScene::TunnelScene()
 {
     ring.resize ((size_t) maxSlices);
 
-    for (auto& flying : ring)
-        flying.slice.points.reserve (512);
+    constexpr auto mostPoints = (size_t) SliceAnalyzer::maxBands * 2;
 
-    live.slice.points.reserve (512);
+    for (auto& flying : ring)
+        flying.slice.points.reserve (mostPoints);
+
+    live.slice.points.reserve (mostPoints);
+    peak.points.reserve (mostPoints);
 }
 
 float TunnelScene::zAtAge (float age)
@@ -175,12 +202,18 @@ ScreenPoint TunnelScene::project (float x, float y, float z, const Camera& camer
     return Projector (camera) (x, y, z);
 }
 
+bool TunnelScene::unproject (float screenX, float screenY, float z, const Camera& camera, float& x, float& y)
+{
+    return Projector (camera).unproject (screenX, screenY, z, x, y);
+}
+
 void TunnelScene::clear()
 {
     head = 0;
     count = 0;
     sinceLastSlice = 1.0f;
     live.slice.points.clear();
+    peak.points.clear();
 }
 
 const TunnelScene::FlyingSlice& TunnelScene::sliceAt (int index) const
@@ -247,7 +280,7 @@ void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPix
     const Projector project (camera);
 
     std::vector<LinePoint> line;
-    line.reserve (512);
+    line.reserve ((size_t) SliceAnalyzer::maxBands * 2);
 
     const auto add = [&] (float x, float y, float z, float alpha, float thickness)
     {
@@ -322,6 +355,25 @@ void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPix
         addRing (1.0f, zAtAge (age), 0.20f * (1.0f - 0.6f * age) * fade);
     }
 
+    // Scales and markers on the front end, behind the sound.
+    const auto frontZ = zAtAge (0.0f);
+
+    const auto addFrontLine = [&] (const Slice& slice, Colour colour, float opacity, float thickness)
+    {
+        if (slice.points.size() < 2)
+            return;
+
+        line.clear();
+
+        for (const auto& point : slice.points)
+            add (point.x, point.y, frontZ, point.intensity * opacity, thickness);
+
+        addRibbon (line, slice.closed, colour, aspect, vertices, indices);
+    };
+
+    for (const auto& guide : guideLines)
+        addFrontLine (guide, wallColour, 1.0f, 0.6f);
+
     // The sound itself: the history from the back to the front, then the live shape.
     const auto addSlice = [&] (const FlyingSlice& flying, float age, float thickness)
     {
@@ -343,6 +395,7 @@ void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPix
         addSlice (sliceAt (i), sliceAt (i).age, 1.0f);
 
     addSlice (live, 0.0f, 1.6f);
+    addFrontLine (peak, { 0.90f, 0.96f, 1.00f }, 0.7f, 0.6f);
 }
 
 } // namespace capsule
