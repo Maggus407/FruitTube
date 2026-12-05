@@ -609,7 +609,7 @@ void TunnelRenderer::paintMonoView (juce::Graphics& g)
     g.drawText (text, box, juce::Justification::centred);
 }
 
-void TunnelRenderer::updateMonoReadout()
+void TunnelRenderer::updateMonoReadout (int plotWidth)
 {
     const auto view = monoView();
     auto index = 0.0;
@@ -643,7 +643,7 @@ void TunnelRenderer::updateMonoReadout()
 
         // Zoomed out, a point of the picture stands for several moments and shows the worst
         // of them; the readout is of that same moment, so it says what the colour says.
-        const auto perColumn = capsule::MonoLossCapture::momentsPerColumn (view.span);
+        const auto perColumn = capsule::MonoLossCapture::momentsPerColumn (view.span, plotWidth);
         const auto from = (Index) std::floor (index / (double) perColumn) * perColumn;
         const auto band = juce::jlimit (0, capsule::MonoLossCapture::numBands - 1, (int) (v * (float) capsule::MonoLossCapture::numBands));
 
@@ -672,7 +672,7 @@ void TunnelRenderer::updateMonoReadout()
     monoReadoutValid = valid;
 }
 
-void TunnelRenderer::buildMonoView (int width, int height, float sensitivityDb)
+void TunnelRenderer::buildMonoView (int width, int height, int plotWidth, float sensitivityDb)
 {
     vertices.clear();
     indices.clear();
@@ -692,7 +692,7 @@ void TunnelRenderer::buildMonoView (int width, int height, float sensitivityDb)
     const auto bottom = toY (area.getBottom()), top = toY (area.getY());
     const auto stripBottom = toY (overview.getBottom()), stripTop = toY (overview.getY());
 
-    capture.buildMesh (left, right, bottom, top, view.end, view.span, sensitivityDb, vertices, indices);
+    capture.buildMesh (left, right, bottom, top, view.end, view.span, plotWidth, sensitivityDb, vertices, indices);
     capture.buildOverview (left, right, stripBottom, stripTop, sensitivityDb, vertices, indices);
 
     // A straight line across or down the picture, about one and a half screen pixels wide.
@@ -981,8 +981,9 @@ void TunnelRenderer::renderOpenGL()
 
     if (monoMode)
     {
-        updateMonoReadout();
-        buildMonoView (width, height, sensitivityDb);
+        const auto plotWidth = juce::roundToInt (monoPlotArea().getWidth() * scale);
+        updateMonoReadout (plotWidth);
+        buildMonoView (width, height, plotWidth, sensitivityDb);
         drewMonoView = true;
     }
     else
@@ -1000,15 +1001,9 @@ void TunnelRenderer::renderOpenGL()
         analyzer.analyze (mode, windowLeft.data(), windowRight.data(), gain, elapsed, scene.liveSlice (mode));
 
         if (frequencyMode)
-        {
             analyzer.peakOutline (scene.peakSlice());
-            analyzer.historyOutline (scene.historySlice());
-        }
         else
-        {
             scene.peakSlice().points.clear();
-            scene.historySlice().points.clear();
-        }
 
         updateReadout (frequencyMode);
         updateGuides (frequencyMode, sensitivityDb);

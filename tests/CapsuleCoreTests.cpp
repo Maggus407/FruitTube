@@ -256,7 +256,7 @@ int main()
         check (width (peak) < 0.05f, "peak hold: a few seconds later it has sunk away");
     }
 
-    // Frequency mode: smoothing and the calmer outline for the history
+    // Frequency mode: smoothing and detail in the history
     {
         std::mt19937 rng (99);
         std::uniform_real_distribution<float> random (-0.25f, 0.25f);
@@ -310,13 +310,37 @@ int main()
         analyzer.setFftSize (SliceAnalyzer::maxFftSize);
         const auto live = feed (analyzer, Mode::frequency, noise, 0.8);
 
-        Slice history, peak;
-        analyzer.historyOutline (history);
+        Slice peak;
         analyzer.peakOutline (peak);
-        check (live.filled && history.filled && history.closed && ! peak.filled
-                   && (int) history.points.size() == 2 * SliceAnalyzer::historyBands
-                   && zigzag (history) < 0.5f * zigzag (live) && insideUnitCircle (history),
-               "history: its outline is solid, has fewer points and is calmer than the live one");
+        check (live.closed && live.filled && ! peak.filled, "frequency: solid live shape with a separate peak line");
+
+        TunnelScene scene;
+        scene.liveSlice (Mode::frequency) = live;
+        scene.advance (0.0, 1.0f);
+        scene.liveSlice (Mode::frequency).points.clear();
+        std::vector<Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        const Camera camera;
+        scene.build (camera, 1.0f, 544.0f, vertices, indices);
+
+        // Only the captured slice has a solid sheet. Compare each projected point with the original.
+        const auto z = TunnelScene::zAtAge (1.0f / TunnelScene::maxSlices);
+        size_t points = 0;
+        bool matches = true;
+        for (const auto& vertex : vertices)
+        {
+            if (vertex.cover == 0.0f)
+                continue;
+            if (points >= live.points.size())
+            {
+                matches = false;
+                break;
+            }
+            const auto& p = live.points[points++];
+            const auto expected = TunnelScene::project (p.x, p.y, z, camera);
+            matches = matches && std::abs (vertex.x - expected.x) < 1.0e-5f && std::abs (vertex.y - expected.y) < 1.0e-5f;
+        }
+        check (matches && points == live.points.size(), "history: every point of the detailed live outline survives capture");
 
         const auto trace = run (Mode::phase, tone);
         const auto spikes = run (Mode::spikes, tone);
@@ -484,7 +508,6 @@ int main()
             scene.advance (1.0 / 60.0, 1.0f);
             analyzer.analyze (Mode::frequency, mono.left.data(), mono.right.data(), 1.0f, 1.0 / 60.0, scene.liveSlice (Mode::frequency));
             analyzer.peakOutline (scene.peakSlice());
-            analyzer.historyOutline (scene.historySlice());
         }
 
         const auto wellFormed = [&]
@@ -501,7 +524,7 @@ int main()
 
         // Every point of a solid shape gives one sheet vertex and two line vertices.
         const auto solidVertices = [&] { return (size_t) std::count_if (vertices.begin(), vertices.end(), [] (const Vertex& v) { return v.cover > 0.0f; }); };
-        const auto historyPoints = (size_t) scene.getNumSlices() * SliceAnalyzer::historyBands * 2;
+        const auto historyPoints = (size_t) scene.getNumSlices() * SliceAnalyzer::maxBands * 2;
         const auto livePoints = (size_t) SliceAnalyzer::maxBands * 2;
 
         scene.build (camera, aspect, 544.0f, vertices, indices);
@@ -512,21 +535,23 @@ int main()
                "capsule: at the highest detail the mesh is complete, well formed and inside the view, with solid history");
 
         // From the front the live shape is nearest and so comes last; from behind it comes first.
-        const auto liveSheetStartsAt = [&]
+        const auto liveSheetStartsAt = [&] (const Camera& viewpoint)
         {
-            for (size_t i = 0; i + livePoints <= vertices.size(); ++i)
-                if (vertices[i].cover > 0.0f && std::all_of (vertices.begin() + (std::ptrdiff_t) i, vertices.begin() + (std::ptrdiff_t) (i + livePoints),
-                                                             [] (const Vertex& v) { return v.cover > 0.0f; }))
+            const auto& p = scene.liveSlice (Mode::frequency).points.front();
+            const auto expected = TunnelScene::project (p.x, p.y, TunnelScene::zAtAge (0.0f), viewpoint);
+            for (size_t i = 0; i < vertices.size(); ++i)
+                if (vertices[i].cover > 0.0f && std::abs (vertices[i].x - expected.x / aspect) < 1.0e-5f
+                    && std::abs (vertices[i].y - expected.y) < 1.0e-5f)
                     return i;
 
             return vertices.size();
         };
-        const auto liveFromFront = liveSheetStartsAt();
+        const auto liveFromFront = liveSheetStartsAt (camera);
 
         Camera behind = camera;
         behind.yaw = 3.0f;
         scene.build (behind, aspect, 544.0f, vertices, indices);
-        check (wellFormed() && vertices.size() == fromFront && liveSheetStartsAt() < liveFromFront,
+        check (wellFormed() && vertices.size() == fromFront && liveFromFront < fromFront && liveSheetStartsAt (behind) < liveFromFront,
                "capsule: seen from behind, the same shapes are drawn in the opposite order");
     }
 
@@ -595,6 +620,16 @@ int main()
         check (levelsRight, "mono loss: a full-scale sine reads 0 dBFS at any frequency");
         check (noLoss, "mono loss: identical left and right lose nothing in mono");
 
+        const auto bassPair = capture (sampleRate, 1.0, [] (int i)
+        {
+            const auto t = 6.283185307179586 * (double) i / sampleRate;
+            const auto sample = (float) (0.4 * (std::sin (60.0 * t) + std::sin (84.0 * t)));
+            return std::pair<float, float> { sample, sample };
+        });
+        const auto weakerPeak = std::min (readAt (bassPair, 60.0).dbLeft, readAt (bassPair, 84.0).dbLeft);
+        check (readAt (bassPair, 72.0).dbLeft < weakerPeak - 10.0f,
+               "mono loss: simultaneous 60 and 84 Hz notes have a distinct valley between them");
+
         const auto quiet = readAt (capture (sampleRate, 1.0, tone (sampleRate, 1000.0, 0.01f, 0.001f)), 1000.0);
         check (std::abs (quiet.dbLeft + 40.0f) < 0.3f && std::abs (quiet.dbRight + 60.0f) < 0.3f,
                "mono loss: -40 and -60 dBFS read as that");
@@ -648,7 +683,7 @@ int main()
                 // The moment whose window is centred on the given time.
                 const auto ageAt = [&] (double seconds)
                 {
-                    const auto centreOfNewest = c.getNumMoments() * c.getSamplesPerMoment() - c.getFftSize() / 2;
+                    const auto centreOfNewest = c.getNumMoments() * c.getSamplesPerMoment() - c.getWindowSize() / 2;
                     return (int) std::lround ((centreOfNewest - seconds * rate) / c.getSamplesPerMoment());
                 };
 
@@ -658,7 +693,7 @@ int main()
                         && readAt (c, 60.0, ageAt (2.2)).lossDb > 30.0f
                         && readAt (c, 60.0, ageAt (1.7)).lossDb < 0.5f
                         && readAt (c, 60.0, ageAt (2.7)).lossDb < 0.5f
-                        && std::abs (readAt (c, 60.0, ageAt (2.2)).secondsAgo - (4.0 - 2.2 - 0.5 * c.getFftSize() / rate)) < 0.03;
+                        && std::abs (readAt (c, 60.0, ageAt (2.2)).secondsAgo - (4.0 - 2.2 - 0.5 * c.getWindowSize() / rate)) < 0.03;
             }
 
             check (allRates, "mono loss: at 44.1, 48 and 96 kHz the capture spans 5 s and a 0.4 s fault is found at its time");
@@ -701,18 +736,24 @@ int main()
 
             // The whole 20 s in one picture: three moments share a point.
             const auto span = (double) c.getNumMoments();
-            c.buildMesh (-1.0f, 1.0f, -1.0f, 1.0f, (double) c.getEndIndex(), span, 0.0f, vertices, indices);
+            c.buildMesh (-1.0f, 1.0f, -1.0f, 1.0f, (double) c.getEndIndex(), span, 320, 0.0f, vertices, indices);
             const auto reds = std::count_if (vertices.begin(), vertices.end(), isRed);
-            check (MonoLossCapture::momentsPerColumn (span) == 3 && vertices.size() <= (size_t) MonoLossCapture::maxColumns * MonoLossCapture::numBands
+            check (MonoLossCapture::momentsPerColumn (span, 320) == 3 && vertices.size() <= (size_t) 320 * MonoLossCapture::numBands
                        && vertices.size() > (size_t) 300 * MonoLossCapture::numBands && reds > 0
                        && std::all_of (vertices.begin(), vertices.end(), [&] (const Vertex& v) { return ! isRed (v) || std::abs (v.x - 0.02f) < 0.06f; })
                        && std::all_of (indices.begin(), indices.end(), [&] (std::uint32_t i) { return i < vertices.size(); }),
                    "mono loss: zoomed out to 20 s, a 0.2 s fault is still red, in the middle of the picture");
 
+            vertices.clear();
+            indices.clear();
+            c.buildMesh (-1.0f, 1.0f, -1.0f, 1.0f, (double) c.getEndIndex(), span, 1280, 0.0f, vertices, indices);
+            check (vertices.size() == (size_t) c.getNumMoments() * MonoLossCapture::numBands,
+                   "mono loss: a wider plot resolves every captured moment of the same 20 seconds");
+
             // One second somewhere before the fault: nothing red, and nothing outside the picture.
             vertices.clear();
             indices.clear();
-            c.buildMesh (-1.0f, 1.0f, -1.0f, 1.0f, 5.0 / c.getSecondsPerMoment(), 1.0 / c.getSecondsPerMoment(), 0.0f, vertices, indices);
+            c.buildMesh (-1.0f, 1.0f, -1.0f, 1.0f, 5.0 / c.getSecondsPerMoment(), 1.0 / c.getSecondsPerMoment(), 1280, 0.0f, vertices, indices);
             check (std::none_of (vertices.begin(), vertices.end(), isRed) && vertices.size() >= (size_t) 45 * MonoLossCapture::numBands
                        && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v) { return std::abs (v.x) <= 1.0f; }),
                    "mono loss: a stretch before the fault shows no red and stays inside its area");
@@ -720,7 +761,7 @@ int main()
             vertices.clear();
             indices.clear();
             c.buildOverview (-1.0f, 1.0f, -1.0f, 1.0f, 0.0f, vertices, indices);
-            check (vertices.size() == (size_t) MonoLossCapture::maxColumns * 4 && indices.size() == (size_t) MonoLossCapture::maxColumns * 6
+            check (vertices.size() == (size_t) MonoLossCapture::overviewColumns * 4 && indices.size() == (size_t) MonoLossCapture::overviewColumns * 6
                        && std::any_of (vertices.begin(), vertices.end(), isRed)
                        && std::all_of (vertices.begin(), vertices.end(), [&] (const Vertex& v) { return ! isRed (v) || std::abs (v.x - 0.02f) < 0.06f; }),
                    "mono loss: the overview of the whole recording marks the fault at its place");
@@ -809,7 +850,7 @@ int main()
 
             std::vector<Vertex> vertices;
             std::vector<std::uint32_t> indices;
-            c.buildMesh (-0.8f, 0.9f, -0.7f, 0.6f, (double) c.getEndIndex(), (double) c.getNumMoments(), 0.0f, vertices, indices);
+            c.buildMesh (-0.8f, 0.9f, -0.7f, 0.6f, (double) c.getEndIndex(), (double) c.getNumMoments(), 1280, 0.0f, vertices, indices);
 
             const auto inside = std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
             {

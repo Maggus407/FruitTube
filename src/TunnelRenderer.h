@@ -72,8 +72,8 @@ private:
     void setViewEnd (double newEnd);
     void scrollMonoTo (float x);
     juce::Rectangle<float> monoOverviewArea() const;
-    void buildMonoView (int width, int height, float sensitivityDb);
-    void updateMonoReadout();
+    void buildMonoView (int width, int height, int plotWidth, float sensitivityDb);
+    void updateMonoReadout (int plotWidth);
     void paintMonoView (juce::Graphics&);
     void pickMonoPoint (juce::Point<float> position);
     juce::Rectangle<float> monoPlotArea() const;

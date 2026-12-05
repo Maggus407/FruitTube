@@ -215,7 +215,6 @@ TunnelScene::TunnelScene()
         flying.slice.points.reserve (mostPoints);
 
     live.slice.points.reserve (mostPoints);
-    history.points.reserve (mostPoints);
     peak.points.reserve (mostPoints);
 }
 
@@ -240,7 +239,6 @@ void TunnelScene::clear()
     count = 0;
     sinceLastSlice = 1.0f;
     live.slice.points.clear();
-    history.points.clear();
     peak.points.clear();
 }
 
@@ -278,9 +276,7 @@ bool TunnelScene::advance (double seconds, float speed)
 
     sinceLastSlice = std::min (sinceLastSlice - spacing, spacing);
 
-    const auto& source = history.points.size() >= 2 ? history : live.slice;
-
-    if (source.points.size() < 2)
+    if (live.slice.points.size() < 2)
         return false;
 
     // Leave a copy of the live shape behind; it drifts to the back from here on.
@@ -295,9 +291,7 @@ bool TunnelScene::advance (double seconds, float speed)
 
     flying.mode = live.mode;
     flying.age = sinceLastSlice;
-    flying.slice.closed = source.closed;
-    flying.slice.filled = source.filled;
-    flying.slice.points.assign (source.points.begin(), source.points.end());
+    flying.slice = live.slice;
     return true;
 }
 

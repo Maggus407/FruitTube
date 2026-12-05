@@ -39,20 +39,20 @@ struct MonoLossReading
     Every moment has an index that counts up from 0 at the start of the recording and
     never changes, however much is recorded after it.
 
-    The memory for the moments is taken in blocks as the recording grows (about 3.3 MB
+    The memory for the moments is taken in blocks as the recording grows (about 6.5 MB
     per minute), inside push(); so push() is not for the audio thread. */
 class MonoLossCapture
 {
 public:
     using Index = long long;
 
-    static constexpr int numBands = 96;
+    static constexpr int numBands = 192;
     static constexpr double defaultMaxSeconds = 900.0;
     static constexpr float maxLossDb = 60.0f;      // a complete cancellation reads this
     static constexpr float ordinaryLossDb = 3.0f;  // one-sided or unrelated left/right lose this much; not a fault
     static constexpr float silenceDb = -90.0f;     // quieter than this there is nothing to read
     static constexpr float gateBelowLoudestDb = 36.0f; // bands this far under the loudest one ever recorded are not highlighted
-    static constexpr int maxColumns = 320;         // the picture has at most this many points across
+    static constexpr int overviewColumns = 320;    // the overview has at most this many points across
 
     /** Powers, linear; 1 = a full-scale sine. mono is the power of (L + R) / 2. */
     struct Cell
@@ -83,7 +83,7 @@ public:
     Index getFirstIndex() const { return first; } // the oldest moment still held
     Index getEndIndex() const { return first + count; } // one past the newest
     int getSamplesPerMoment() const { return hop; }
-    int getFftSize() const { return fftSize; }
+    int getWindowSize() const { return windowSize; }
     double getSecondsPerMoment() const { return (double) hop / sampleRate; }
 
     /** The numBands cells of a moment. age 0 is the newest, getNumMoments() - 1 the oldest. */
@@ -98,7 +98,7 @@ public:
     Index worstBetween (Index from, Index to, int band) const;
 
     /** When the picture shows spanMoments across, one point of it stands for this many moments. */
-    static Index momentsPerColumn (double spanMoments);
+    static Index momentsPerColumn (double spanMoments, int plotWidth);
 
     double bandFrequency (int band) const { return bandHz[(size_t) band]; }
 
@@ -121,11 +121,11 @@ public:
 
     /** A stretch of the recording as a picture: time runs to the right, frequency bottom
         to top. The right edge is the start of moment endIndex, the picture is spanMoments
-        wide. If that is more than maxColumns, neighbouring moments share a point, which
+        wide. If that is more than plotWidth, neighbouring moments share a point, which
         shows the worst of them (see worstBetween). Appends to the mesh. Positions are in
         normalised device coordinates. */
     void buildMesh (float left, float right, float bottom, float top, double endIndex, double spanMoments,
-                    float sensitivityDb, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
+                    int plotWidth, float sensitivityDb, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
 
     /** Everything that is held as one narrow strip, oldest at the left: per stretch of time
         the colour of the band that loses the most in mono. Appends to the mesh. */
@@ -151,11 +151,11 @@ private:
     double sampleRate = 48000.0;
     double maxSeconds = defaultMaxSeconds;
     FrequencyScale scale;
-    int fftSize = 0, hop = 0, capacity = 0;
+    int fftSize = 0, windowSize = 0, hop = 0, capacity = 0;
 
     Fft fft;
     std::vector<float> window;
-    std::vector<float> inputL, inputR; // the newest fftSize samples, oldest first
+    std::vector<float> inputL, inputR; // the newest windowSize samples, oldest first
     std::vector<float> inputBar, inputBeat; // where in the song each of them was played
     int inputFill = 0;
     std::vector<std::complex<float>> spectrumL, spectrumR;

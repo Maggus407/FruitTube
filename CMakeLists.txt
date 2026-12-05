@@ -29,7 +29,13 @@ add_library(CapsuleCore STATIC
 target_include_directories(CapsuleCore PUBLIC src)
 set_target_properties(CapsuleCore PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
+# CI publishes an immutable release for each run. Embed the same version in every bundle.
+set(CAPSULESCOPE_PATCH_VERSION "${PROJECT_VERSION_PATCH}" CACHE STRING "Release patch number")
+set(plugin_version "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${CAPSULESCOPE_PATCH_VERSION}")
+file(WRITE "${CMAKE_BINARY_DIR}/release-version.txt" "${plugin_version}\n")
+
 juce_add_plugin(CapsuleScope
+    VERSION "${plugin_version}"
     COMPANY_NAME "CapsuleScope"
     PLUGIN_MANUFACTURER_CODE Cpsc
     PLUGIN_CODE Cps1

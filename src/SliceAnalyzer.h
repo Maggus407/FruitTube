@@ -76,8 +76,6 @@ public:
     static constexpr int defaultFftSize = 4096;
     static constexpr int timeWindow = 2048; // phase and spikes look at this many samples
     static constexpr int maxBands = 512;    // frequency mode: bands per side at most
-    static constexpr int historyBands = 96; // frequency mode: bands per side of the calmer outline for the history
-    static constexpr float historySmoothingOctaves = 1.0f / 6.0f;
     static constexpr int numTracePoints = 256;
     static constexpr int numSpikeBins = 72;
 
@@ -108,10 +106,6 @@ public:
         as the slice from analyze(). */
     void peakOutline (Slice& out);
 
-    /** Frequency mode: the slice from analyze() again, but with fewer points and smoothed
-        more, for the copies that travel down the capsule. */
-    void historyOutline (Slice& out);
-
     static constexpr float measurementFloorDb = -120.0f; // what silence measures as
     static constexpr float readoutFloorDb = -90.0f;      // quieter than this reads as -infinity
 
@@ -133,7 +127,7 @@ private:
     void powerSpectrum (const float* samples, std::vector<float>& power);
     float bandPower (const std::vector<float>& power, int band) const;
     void smoothed (const std::vector<float>& level, float octaves, std::vector<float>& result);
-    void outline (const std::vector<float>& right, const std::vector<float>& left, float octaves, int bandsToDraw, Slice& out);
+    void outline (const std::vector<float>& right, const std::vector<float>& left, Slice& out);
 
     double sampleRate = 48000.0;
     FrequencyScale scale;

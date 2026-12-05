@@ -1,27 +1,99 @@
-name: Build Windows VST3
+name: Build and publish VST3
 
 on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: windows-latest
+          - platform: macos
+            os: macos-15
+          - platform: linux
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
+            libxrender-dev libglu1-mesa-dev mesa-common-dev
+
       - name: Configure
-        run: cmake -B build -DCAPSULESCOPE_HOST_TEST_NO_EDITOR=ON
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            args+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+          fi
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCAPSULESCOPE_HOST_TEST_NO_EDITOR=ON \
+            -DCAPSULESCOPE_PATCH_VERSION="$GITHUB_RUN_NUMBER" "${args[@]}"
 
-      - name: Build
-        run: cmake --build build --config Release --parallel
+      - name: Build and test
+        run: |
+          cmake --build build --config Release --target CapsuleCoreTests HostSmokeTest --parallel 3
+          ctest --test-dir build -C Release --output-on-failure
 
-      # The build machine has no graphics card, so the window is not opened here.
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package the VST3 bundle
+        working-directory: build/CapsuleScope_artefacts/Release/VST3
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            lipo -verify_arch arm64 x86_64 CapsuleScope.vst3/Contents/MacOS/CapsuleScope
+            codesign --verify --deep --strict CapsuleScope.vst3
+          fi
+          cmake -E tar cf "$GITHUB_WORKSPACE/${{ matrix.platform }}.zip" --format=zip CapsuleScope.vst3
 
       - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            ${{ matrix.platform }}.zip
+            build/release-version.txt
+          if-no-files-found: error
+          compression-level: 0
+
+      # The local-network installer also consumes the unpacked Windows bundle.
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
         with:
           name: CapsuleScope-Windows-VST3
           path: build/CapsuleScope_artefacts/Release/VST3
           if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: packages
+      - name: Publish all three downloads to soundplugin.org
+        env:
+          SOUNDPLUGIN_TOKEN: ${{ secrets.SOUNDPLUGIN_TOKEN }}
+        run: |
+          version=$(cat packages/release-windows/build/release-version.txt)
+          for platform in macos linux; do
+            test "$(cat "packages/release-$platform/build/release-version.txt")" = "$version"
+          done
+          git log -1 --format=%s | cut -c1-300 > notes.txt
+          scripts/publish-release.sh capsulescope "$version" notes.txt \
+            windows/vst3=packages/release-windows/windows.zip \
+            macos/vst3=packages/release-macos/macos.zip \
+            linux/vst3=packages/release-linux/linux.zip

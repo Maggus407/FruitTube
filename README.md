@@ -29,8 +29,8 @@ Frequency mode is built for reading values, not just watching:
 - A thin pale outline holds the highest level of the last moments (peak hold).
 - **Smooth** averages the drawn outline over 1/12, 1/6 or 1/3 octave, or not at all (Off).
   The mouse readout always shows the unsmoothed level.
-- The shapes are solid: nearer ones hide those behind them, like a waterfall plot. The history
-  uses a calmer outline with fewer points, so the full detail stays at the front where you read it.
+- Each history line keeps every point of the live outline and fades as it travels back.
+  Nearer shapes can hide parts of older ones, like a waterfall plot.
 
 Mono mode finds the moment and the frequency where a mix loses something in mono:
 
@@ -39,7 +39,7 @@ Mono mode finds the moment and the frequency where a mix loses something in mono
 - The loss compares the mono sum (L + R) / 2 with the average of left and right. A sound in the
   middle loses 0 dB. A sound on one side only, or a wide sound with unrelated left and right,
   loses 3 dB; that is normal and stays blue. Opposite polarity cancels.
-- It records while the plugin window is open, in any mode, up to 15 minutes (about 50 MB);
+- It records while the plugin window is open, in any mode, up to 15 minutes (about 100 MB at 48 kHz);
   after that the oldest part makes room. **Clear** starts a new recording. Closing the window
   ends the recording.
 - The picture follows the sound and shows the last 5 seconds. The mouse wheel shows more or
@@ -54,8 +54,8 @@ Mono mode finds the moment and the frequency where a mix loses something in mono
   shows the bar and beat of that spot, so you can find it again in your project (bars are
   counted with the current time signature). Double-click or press **Freeze** again to return
   to the live picture.
-- A moment is measured every 1024 samples (about 21 ms at 48 kHz), so the time scale follows
-  the audio, not the frame rate.
+- At 48 kHz the analyzer measures 192 frequency bands every 21 ms. Each measurement uses
+  256 ms of audio to separate nearby bass notes. The time axis uses the available plot width.
 
 ## Installing in FL Studio (Windows)
 
@@ -103,7 +103,12 @@ The version comes from `project(CapsuleScope VERSION ...)` in `CMakeLists.txt`.
 
 Needs `gh` (logged in) and `python3`; the repository is expected at `~/FruityPlugin`.
 
-## Windows build
+## Public downloads
 
-`.github/workflows/build.yml` builds the Windows VST3 on GitHub Actions and attaches it to the
-run as `CapsuleScope-Windows-VST3`.
+GitHub Actions builds and tests the VST3 for Windows x64, macOS (Apple Silicon and Intel),
+and Linux x86-64 on each push. On `main`, all three builds must pass before the workflow
+uploads the ZIPs and publishes the release on [soundplugin.org](https://soundplugin.org/plugins/capsulescope).
+The site shows the files, sizes and checksums from that release automatically.
+
+CI uses the CMake major and minor version with the workflow run number as the patch version.
+The plugin-scoped upload token is stored in the repository secret `SOUNDPLUGIN_TOKEN`.

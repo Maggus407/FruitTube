@@ -9,9 +9,9 @@ namespace capsule
 
 namespace
 {
-constexpr int baseFftSize = 8192;    // at 44.1 and 48 kHz: 0.17 s, bins 6 Hz apart, enough to tell bass notes apart
-constexpr int largestFftSize = 32768; // higher sample rates get a longer FFT, so the time it covers stays the same
-constexpr int momentsPerWindow = 8;  // a moment about every 21 ms
+constexpr int baseFftSize = 16384;   // bins about 3 Hz apart at 48 kHz
+constexpr int largestFftSize = 65536; // higher sample rates get a longer FFT, so the time it covers stays the same
+constexpr int hopsPerFft = 16;       // a moment about every 21 ms
 
 // A Hann-windowed sine spreads over neighbouring bins; their powers add up to 1.5 times the peak.
 constexpr float hannPowerSum = 1.5f;
@@ -66,13 +66,16 @@ void MonoLossCapture::configure()
     while (fftSize < largestFftSize && sampleRate * (double) baseFftSize > 50000.0 * (double) fftSize)
         fftSize *= 2;
 
-    hop = fftSize / momentsPerWindow;
+    hop = fftSize / hopsPerFft;
+    // A longer Hann window separates bass notes. Pad its final quarter with zeros
+    // to use a radix-2 FFT while retaining brief cancellation events.
+    windowSize = fftSize * 3 / 4;
     capacity = (int) std::ceil (maxSeconds * sampleRate / (double) hop);
     blocks.clear();
     blocks.resize ((size_t) (capacity / momentsPerBlock + 1));
 
-    for (int i = 0; i < fftSize; ++i)
-        window[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * 3.14159265358979323846f * (float) i / (float) fftSize);
+    for (int i = 0; i < windowSize; ++i)
+        window[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * 3.14159265358979323846f * (float) i / (float) windowSize);
 
     scale = FrequencyScale (sampleRate);
 
@@ -104,7 +107,7 @@ void MonoLossCapture::clear()
     std::fill (inputR.begin(), inputR.end(), 0.0f);
     std::fill (inputBar.begin(), inputBar.end(), 0.0f);
     std::fill (inputBeat.begin(), inputBeat.end(), 0.0f);
-    inputFill = fftSize - hop;
+    inputFill = windowSize - hop;
     first = 0;
     count = 0;
     loudest = 0.0f;
@@ -131,7 +134,7 @@ void MonoLossCapture::push (const float* left, const float* right, int numSample
 
     while (numSamples > 0)
     {
-        const auto take = std::min (numSamples, fftSize - inputFill);
+        const auto take = std::min (numSamples, windowSize - inputFill);
 
         std::copy_n (left, take, inputL.begin() + inputFill);
         std::copy_n (right, take, inputR.begin() + inputFill);
@@ -153,33 +156,35 @@ void MonoLossCapture::push (const float* left, const float* right, int numSample
         right += take;
         numSamples -= take;
 
-        if (inputFill == fftSize)
+        if (inputFill == windowSize)
         {
             measureMoment();
 
-            std::copy (inputL.begin() + hop, inputL.begin() + fftSize, inputL.begin());
-            std::copy (inputR.begin() + hop, inputR.begin() + fftSize, inputR.begin());
-            std::copy (inputBar.begin() + hop, inputBar.begin() + fftSize, inputBar.begin());
-            std::copy (inputBeat.begin() + hop, inputBeat.begin() + fftSize, inputBeat.begin());
-            inputFill = fftSize - hop;
+            std::copy (inputL.begin() + hop, inputL.begin() + windowSize, inputL.begin());
+            std::copy (inputR.begin() + hop, inputR.begin() + windowSize, inputR.begin());
+            std::copy (inputBar.begin() + hop, inputBar.begin() + windowSize, inputBar.begin());
+            std::copy (inputBeat.begin() + hop, inputBeat.begin() + windowSize, inputBeat.begin());
+            inputFill = windowSize - hop;
         }
     }
 }
 
 void MonoLossCapture::measureMoment()
 {
-    for (int i = 0; i < fftSize; ++i)
+    for (int i = 0; i < windowSize; ++i)
     {
         spectrumL[(size_t) i] = { inputL[(size_t) i] * window[(size_t) i], 0.0f };
         spectrumR[(size_t) i] = { inputR[(size_t) i] * window[(size_t) i], 0.0f };
     }
 
+    std::fill (spectrumL.begin() + windowSize, spectrumL.begin() + fftSize, 0.0f);
+    std::fill (spectrumR.begin() + windowSize, spectrumR.begin() + fftSize, 0.0f);
+
     fft.transform (spectrumL.data(), fftSize);
     fft.transform (spectrumR.data(), fftSize);
 
-    // A full-scale sine comes out of a Hann-windowed FFT with magnitude N/4.
-    const auto magnitudeScale = 4.0f / (float) fftSize;
-    const auto powerScale = magnitudeScale * magnitudeScale / hannPowerSum;
+    // Integrated one-sided Hann power, accounting for the zero padding.
+    const auto powerScale = 16.0f / ((float) windowSize * (float) fftSize * hannPowerSum);
 
     // A full recording lets go of its oldest moment.
     if (count == capacity)
@@ -197,8 +202,8 @@ void MonoLossCapture::measureMoment()
     auto& moment = slot (index);
 
     // The window weighs its middle most, so that is the place in the song the moment stands for.
-    moment.bar = inputBar[(size_t) fftSize / 2];
-    moment.beat = inputBeat[(size_t) fftSize / 2];
+    moment.bar = inputBar[(size_t) windowSize / 2];
+    moment.beat = inputBeat[(size_t) windowSize / 2];
     moment.worst = {};
 
     for (int b = 0; b < numBands; ++b)
@@ -226,9 +231,9 @@ void MonoLossCapture::measureMoment()
     ++count;
 }
 
-MonoLossCapture::Index MonoLossCapture::momentsPerColumn (double spanMoments)
+MonoLossCapture::Index MonoLossCapture::momentsPerColumn (double spanMoments, int plotWidth)
 {
-    return std::max ((Index) 1, (Index) std::ceil (spanMoments / (double) maxColumns));
+    return std::max ((Index) 1, (Index) std::ceil (spanMoments / (double) std::max (1, plotWidth)));
 }
 
 MonoLossCapture::Index MonoLossCapture::worstBetween (Index from, Index to, int band) const
@@ -309,14 +314,14 @@ void MonoLossCapture::colourFor (const Cell& cell, float sensitivityDb, float ga
 }
 
 void MonoLossCapture::buildMesh (float left, float right, float bottom, float top, double endIndex, double spanMoments,
-                                 float sensitivityDb, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const
+                                 int plotWidth, float sensitivityDb, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const
 {
     if (count < 1 || spanMoments <= 0.0)
         return;
 
     const auto gate = gatePower();
     const auto base = (std::uint32_t) vertices.size();
-    const auto perColumn = momentsPerColumn (spanMoments);
+    const auto perColumn = momentsPerColumn (spanMoments, plotWidth);
 
     // Columns are counted from the start of the recording, so while the picture moves
     // the same moments stay together. One point sits in the middle of every column and
@@ -327,6 +332,7 @@ void MonoLossCapture::buildMesh (float left, float right, float bottom, float to
     const auto lastColumn = std::min ((Index) std::floor (endIndex / per - 0.5), (getEndIndex() - 1) / perColumn);
 
     auto columns = 0;
+    std::array<Cell, numBands> grouped;
 
     for (auto column = firstColumn; column <= lastColumn; ++column)
     {
@@ -334,13 +340,28 @@ void MonoLossCapture::buildMesh (float left, float right, float bottom, float to
         const auto middle = (double) from + 0.5 * (double) perColumn;
         const auto x = right - (right - left) * (float) ((endIndex - middle) / spanMoments);
 
+        const auto firstMoment = std::max (from, getFirstIndex());
+        const auto endMoment = std::min (from + perColumn, getEndIndex());
+        const auto* cells = &momentAt (firstMoment).cells;
+        if (endMoment - firstMoment > 1)
+        {
+            // Read each moment once, keeping the worst event independently for each band.
+            grouped = *cells;
+            for (auto i = firstMoment + 1; i < endMoment; ++i)
+            {
+                const auto& next = momentAt (i).cells;
+                for (size_t b = 0; b < grouped.size(); ++b)
+                    if (worse (next[b], grouped[b]))
+                        grouped[b] = next[b];
+            }
+            cells = &grouped;
+        }
+
         for (int b = 0; b < numBands; ++b)
         {
             const auto y = bottom + (top - bottom) * ((float) b + 0.5f) / (float) numBands;
-            const auto worst = perColumn == 1 ? std::max (from, getFirstIndex()) : worstBetween (from, from + perColumn, b);
-
             Vertex v { x, y, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f };
-            colourFor (momentAt (worst).cells[(size_t) b], sensitivityDb, gate, v.r, v.g, v.b);
+            colourFor ((*cells)[(size_t) b], sensitivityDb, gate, v.r, v.g, v.b);
             vertices.push_back (v);
         }
 
@@ -367,7 +388,7 @@ void MonoLossCapture::buildOverview (float left, float right, float bottom, floa
         return;
 
     const auto gate = gatePower();
-    const auto columns = std::min (count, maxColumns);
+    const auto columns = std::min (count, overviewColumns);
 
     for (int column = 0; column < columns; ++column)
     {

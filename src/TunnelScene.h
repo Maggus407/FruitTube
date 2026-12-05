@@ -59,10 +59,6 @@ public:
     /** The shape at the front end. Refill it every frame. */
     Slice& liveSlice (Mode mode);
 
-    /** What the live shape leaves behind as history. Fill it in to give the history a calmer
-        shape than the live one; while it is empty, the live shape itself is copied. */
-    Slice& historySlice() { return history; }
-
     /** A thin second outline at the front end, for the peak hold. Empty = not drawn. */
     Slice& peakSlice() { return peak; }
 
@@ -103,7 +99,6 @@ private:
     int count = 0;
 
     FlyingSlice live;
-    Slice history;
     Slice peak;
     std::vector<Slice> guideLines;
 
