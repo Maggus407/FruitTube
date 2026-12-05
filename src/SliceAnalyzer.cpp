@@ -96,14 +96,6 @@ SliceAnalyzer::SliceAnalyzer()
     powerL.resize ((size_t) maxFftSize / 2);
     powerR.resize ((size_t) maxFftSize / 2);
 
-    twiddles.resize ((size_t) maxFftSize / 2);
-
-    for (size_t k = 0; k < twiddles.size(); ++k)
-    {
-        const auto angle = -2.0 * 3.14159265358979323846 * (double) k / (double) maxFftSize;
-        twiddles[k] = { (float) std::cos (angle), (float) std::sin (angle) };
-    }
-
     for (auto* perBand : { &bandLo, &bandHi, &bandHz, &bandY, &levelL, &levelR, &dbL, &dbR, &peakL, &peakR, &peakHeldL, &peakHeldR, &drawnL, &drawnR })
         perBand->assign ((size_t) maxBands, 0.0f);
 
@@ -197,47 +189,12 @@ void SliceAnalyzer::updateBands()
     }
 }
 
-// In-place iterative radix-2 FFT over the first fftSize entries of fftBuffer.
-void SliceAnalyzer::fft()
-{
-    const auto n = (size_t) fftSize;
-    auto* data = fftBuffer.data();
-
-    for (size_t i = 1, j = 0; i < n; ++i)
-    {
-        auto bit = n >> 1;
-        for (; j & bit; bit >>= 1)
-            j ^= bit;
-        j ^= bit;
-
-        if (i < j)
-            std::swap (data[i], data[j]);
-    }
-
-    for (size_t len = 2; len <= n; len <<= 1)
-    {
-        const auto half = len / 2;
-        const auto stride = (size_t) maxFftSize / len;
-
-        for (size_t i = 0; i < n; i += len)
-        {
-            for (size_t k = 0; k < half; ++k)
-            {
-                const auto a = data[i + k];
-                const auto b = data[i + k + half] * twiddles[k * stride];
-                data[i + k] = a + b;
-                data[i + k + half] = a - b;
-            }
-        }
-    }
-}
-
 void SliceAnalyzer::powerSpectrum (const float* samples, std::vector<float>& power)
 {
     for (int i = 0; i < fftSize; ++i)
         fftBuffer[(size_t) i] = { samples[i] * window[(size_t) i], 0.0f };
 
-    fft();
+    fft.transform (fftBuffer.data(), fftSize);
 
     // A full-scale sine comes out of a Hann-windowed FFT with magnitude N/4.
     const auto magnitudeScale = 4.0f / (float) fftSize;

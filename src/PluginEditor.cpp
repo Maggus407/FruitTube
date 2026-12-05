@@ -13,7 +13,9 @@ juce::String modeText (int mode)
     {
         case 0:  return juce::String::fromUTF8 ("Frequency: Bass unten, H\xc3\xb6hen oben. Breite rechts = rechter Kanal, links = linker Kanal. Maus zeigt Hz und dB.");
         case 1:  return juce::String::fromUTF8 ("Phase: Stereobild. Senkrechte Linie = Mono, je breiter desto mehr Stereo, waagerecht = gegenphasig.");
-        default: return juce::String::fromUTF8 ("Spikes: Pegel je Richtung. Zacken nach oben/unten = Mono, zur Seite = Stereo.");
+        case 2:  return juce::String::fromUTF8 ("Spikes: Pegel je Richtung. Zacken nach oben/unten = Mono, zur Seite = Stereo.");
+        default: return juce::String::fromUTF8 ("Mono: die letzten 5 s, Bass unten. Rot = fehlt in Mono: Summe (L+R)/2 gegen Mittel aus L und R, 3 dB sind normal. "
+                                                "Klick friert ein und misst, Doppelklick l\xc3\xa4uft weiter.");
     }
 }
 const juce::Colour barColour { 0xff0d0f1a };
@@ -29,7 +31,7 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
 {
     addAndMakeVisible (tunnel);
 
-    const juce::StringArray modeNames { "Frequency", "Phase", "Spikes" };
+    const juce::StringArray modeNames { "Frequency", "Phase", "Spikes", "Mono" };
 
     for (size_t i = 0; i < modeButtons.size(); ++i)
     {
@@ -104,6 +106,17 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
                                          "Off = jede Spitze sichtbar. Die Mausanzeige bleibt ungegl\xc3\xa4ttet."),
                  smoothingAttachment);
 
+    freezeButton.setClickingTogglesState (true);
+    freezeButton.setColour (juce::TextButton::buttonColourId, barColour.brighter (0.12f));
+    freezeButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffb829));
+    freezeButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white.withAlpha (0.85f));
+    freezeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+    freezeButton.setTooltip (juce::String::fromUTF8 ("H\xc3\xa4lt das Bild an, damit du eine Stelle anklicken und ablesen kannst. "
+                                                     "Nochmal dr\xc3\xbc" "cken: neue Aufnahme l\xc3\xa4uft los."));
+    freezeButton.onClick = [this] { tunnel.setFrozen (freezeButton.getToggleState()); };
+    tunnel.onFrozenChanged = [this] { freezeButton.setToggleState (tunnel.isFrozen(), juce::dontSendNotification); };
+    addChildComponent (freezeButton);
+
     modeDescription.setJustificationType (juce::Justification::centred);
     modeDescription.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.8f));
     modeDescription.setFont (juce::FontOptions (13.0f));
@@ -113,8 +126,8 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
     modeAttachment.sendInitialUpdate();
 
     setResizable (true, true);
-    setResizeLimits (760, 360, 1920, 1400);
-    setSize (840, 620);
+    setResizeLimits (800, 360, 1920, 1400);
+    setSize (880, 620);
 }
 
 void CapsuleScopeEditor::showMode (int index)
@@ -123,6 +136,14 @@ void CapsuleScopeEditor::showMode (int index)
         modeButtons[i].setToggleState ((int) i == index, juce::dontSendNotification);
 
     modeDescription.setText (modeText (index), juce::dontSendNotification);
+
+    // Detail and Smooth belong to the capsule; the Mono view has its Freeze button in their place.
+    const auto monoMode = index == TunnelRenderer::monoModeIndex;
+
+    for (auto* component : std::initializer_list<juce::Component*> { &detailLabel, &detailBox, &smoothingLabel, &smoothingBox })
+        component->setVisible (! monoMode);
+
+    freezeButton.setVisible (monoMode);
 }
 
 void CapsuleScopeEditor::paint (juce::Graphics& g)
@@ -137,13 +158,14 @@ void CapsuleScopeEditor::resized()
     modeDescription.setBounds (area.removeFromBottom (descriptionHeight).reduced (12, 0));
     tunnel.setBounds (area);
 
-    auto buttons = bar.removeFromLeft (juce::jmin (250, bar.getWidth() / 2));
+    auto buttons = bar.removeFromLeft (juce::jmin (292, bar.getWidth() / 2));
     const auto buttonWidth = buttons.getWidth() / (int) modeButtons.size();
 
     for (auto& button : modeButtons)
         button.setBounds (buttons.removeFromLeft (buttonWidth));
 
     bar.removeFromLeft (14);
+    freezeButton.setBounds (bar.withWidth (120));
     detailLabel.setBounds (bar.removeFromLeft (40));
     detailBox.setBounds (bar.removeFromLeft (76));
 

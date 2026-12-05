@@ -7,13 +7,15 @@ It does not change the audio.
 Drag with the mouse to turn the capsule, use the wheel to move closer or away, double-click to
 reset the view.
 
-Three display modes, one active at a time:
+Four display modes, one active at a time. The first three draw into the capsule:
 
 | Mode | What up/down and left/right mean |
 |---|---|
 | Frequency | Bass at the bottom, treble at the top. The right edge shows the right channel, the left edge the left channel. |
 | Phase | Classic vectorscope. Mono is a vertical line, out-of-phase material spreads sideways. |
 | Spikes | Peak level in each direction around the circle. Mono spikes straight up and down. |
+
+| Mono | Flat view of the last 5 seconds: time runs to the right, bass is at the bottom. Red marks what gets lost when left and right are summed to mono. |
 
 **Speed** sets how fast the history travels, **Sensitivity** scales the picture only.
 
@@ -29,6 +31,19 @@ Frequency mode is built for reading values, not just watching:
   The mouse readout always shows the unsmoothed level.
 - The shapes are solid: nearer ones hide those behind them, like a waterfall plot. The history
   uses a calmer outline with fewer points, so the full detail stays at the front where you read it.
+
+Mono mode finds the moment and the frequency where a mix loses something in mono:
+
+- Brightness is the level, the colour is the loss: blue keeps its level in mono, amber loses
+  some, red cancels. Quiet leftovers (36 dB or more under the loudest band) are never flagged.
+- The loss compares the mono sum (L + R) / 2 with the average of left and right. A sound in the
+  middle loses 0 dB. A sound on one side only, or a wide sound with unrelated left and right,
+  loses 3 dB; that is normal and stays blue. Opposite polarity cancels.
+- Click into the picture (or press **Freeze**) to stop it, then click or drag to a spot: the top
+  left shows how long ago it was, the frequency, the level of left and right in dBFS and the
+  change in mono. Double-click or press **Freeze** again to start a new capture.
+- A moment is measured every 1024 samples (about 21 ms at 48 kHz), so the time scale follows
+  the audio, not the frame rate. It is recorded while the plugin window is open, in any mode.
 
 ## Installing in FL Studio (Windows)
 
@@ -54,7 +69,7 @@ The standalone app is at `build/CapsuleScope_artefacts/Release/Standalone/Capsul
 It listens to an audio input and stays silent itself. On first start click **Settings...** in the
 yellow bar and untick "Mute audio input". To watch whatever your computer is playing, connect
 the monitor of your output device to the app's input in a PipeWire patchbay (for example qpwgraph).
-`CAPSULESCOPE_START_MODE=0|1|2` picks the mode at launch.
+`CAPSULESCOPE_START_MODE=0|1|2|3` picks the mode at launch.
 
 ## Install website (local network)
 

@@ -103,9 +103,9 @@ int main (int argc, char* argv[])
 
         if (mode != nullptr && speed != nullptr)
         {
-            check (mode->getNumSteps() == 3, "Mode has exactly three choices");
+            check (mode->getNumSteps() == 4, "Mode has exactly four choices");
 
-            mode->setValue (1.0f); // Spikes
+            mode->setValue (1.0f); // Mono
             speed->setValue (0.8f);
 
             juce::MemoryBlock saved;
@@ -124,8 +124,12 @@ int main (int argc, char* argv[])
         {
             check (plugin->hasEditor(), "plugin has a window");
 
-            for (int round = 1; round <= 3; ++round)
+            // One round per mode, so every view gets drawn: Frequency, Phase, Spikes, Mono.
+            for (int round = 1; round <= 4; ++round)
             {
+                if (mode != nullptr)
+                    mode->setValue ((float) (round - 1) / 3.0f);
+
                 std::unique_ptr<juce::AudioProcessorEditor> editor (plugin->createEditorIfNeeded());
                 const auto created = editor != nullptr;
 

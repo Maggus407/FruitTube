@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Fft.h"
+
 #include <array>
 #include <complex>
 #include <vector>
@@ -128,7 +130,6 @@ private:
 
     void updateWindow();
     void updateBands();
-    void fft();
     void powerSpectrum (const float* samples, std::vector<float>& power);
     float bandPower (const std::vector<float>& power, int band) const;
     void smoothed (const std::vector<float>& level, float octaves, std::vector<float>& result);
@@ -141,7 +142,7 @@ private:
     float smoothingOctaves = 0.0f;
 
     std::vector<float> window;
-    std::vector<std::complex<float>> twiddles; // for maxFftSize; smaller sizes skip entries
+    Fft fft { maxFftSize };
     std::vector<std::complex<float>> fftBuffer;
     std::vector<float> powerL, powerR;
 

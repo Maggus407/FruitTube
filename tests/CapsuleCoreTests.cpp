@@ -1,9 +1,11 @@
 // Checks the analysis and capsule geometry with signals whose picture is known in advance.
 
+#include "MonoLossCapture.h"
 #include "SliceAnalyzer.h"
 #include "TunnelScene.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -526,6 +528,206 @@ int main()
         scene.build (behind, aspect, 544.0f, vertices, indices);
         check (wellFormed() && vertices.size() == fromFront && liveSheetStartsAt() < liveFromFront,
                "capsule: seen from behind, the same shapes are drawn in the opposite order");
+    }
+
+    // ---- Mono loss capture ----
+    {
+        // Seconds of a stereo signal given by a function of the sample index.
+        const auto render = [] (double rate, double seconds, const std::function<std::pair<float, float> (int)>& sample)
+        {
+            std::pair<std::vector<float>, std::vector<float>> result;
+            const auto count = (int) std::lround (rate * seconds);
+
+            for (int i = 0; i < count; ++i)
+            {
+                const auto [l, r] = sample (i);
+                result.first.push_back (l);
+                result.second.push_back (r);
+            }
+
+            return result;
+        };
+
+        const auto capture = [&] (double rate, double seconds, const std::function<std::pair<float, float> (int)>& sample)
+        {
+            MonoLossCapture c;
+            c.setSampleRate (rate);
+            const auto signal = render (rate, seconds, sample);
+            c.push (signal.first.data(), signal.second.data(), (int) signal.first.size());
+            return c;
+        };
+
+        const auto bandNear = [] (const MonoLossCapture& c, double hz)
+        {
+            auto best = 0;
+            for (int b = 1; b < MonoLossCapture::numBands; ++b)
+                if (std::abs (std::log (c.bandFrequency (b) / hz)) < std::abs (std::log (c.bandFrequency (best) / hz)))
+                    best = b;
+            return best;
+        };
+
+        const auto tone = [] (double rate, double hz, float leftGain, float rightGain)
+        {
+            return [=] (int i)
+            {
+                const auto v = (float) std::sin (6.283185307179586 * hz * (double) i / rate);
+                return std::pair<float, float> { v * leftGain, v * rightGain };
+            };
+        };
+
+        const auto readAt = [&] (const MonoLossCapture& c, double hz, int age = 0)
+        {
+            MonoLossReading reading;
+            check (c.read (age, bandNear (c, hz), reading), "mono loss: the moment can be read");
+            return reading;
+        };
+
+        // Levels: a full-scale sine reads 0 dBFS wherever it sits, also between two FFT bins and in the bass.
+        auto levelsRight = true, noLoss = true;
+        for (const auto hz : { 41.2, 55.0, 73.3, 220.0, 1000.0, 1003.0, 9000.0 })
+        {
+            const auto r = readAt (capture (sampleRate, 1.0, tone (sampleRate, hz, 1.0f, 1.0f)), hz);
+            levelsRight = levelsRight && std::abs (r.dbLeft) < 0.3f && std::abs (r.dbRight) < 0.3f;
+            noLoss = noLoss && r.lossDb < 0.01f && r.significant;
+        }
+        check (levelsRight, "mono loss: a full-scale sine reads 0 dBFS at any frequency");
+        check (noLoss, "mono loss: identical left and right lose nothing in mono");
+
+        const auto quiet = readAt (capture (sampleRate, 1.0, tone (sampleRate, 1000.0, 0.01f, 0.001f)), 1000.0);
+        check (std::abs (quiet.dbLeft + 40.0f) < 0.3f && std::abs (quiet.dbRight + 60.0f) < 0.3f,
+               "mono loss: -40 and -60 dBFS read as that");
+
+        const auto inverted = readAt (capture (sampleRate, 1.0, tone (sampleRate, 60.0, 1.0f, -1.0f)), 60.0);
+        check (inverted.lossDb > 50.0f && std::abs (inverted.dbLeft) < 0.3f,
+               "mono loss: opposite polarity cancels, while left and right still read full level");
+
+        const auto oneSided = readAt (capture (sampleRate, 1.0, tone (sampleRate, 1000.0, 1.0f, 0.0f)), 1000.0);
+        check (std::abs (oneSided.lossDb - 3.01f) < 0.05f, "mono loss: one channel only loses 3 dB");
+
+        const auto partly = readAt (capture (sampleRate, 1.0, tone (sampleRate, 1000.0, 1.0f, -0.5f)), 1000.0);
+        check (std::abs (partly.lossDb - 10.0f) < 0.1f, "mono loss: right at half level and inverted loses 10 dB");
+
+        // Unrelated noise on both sides: about 3 dB on average.
+        {
+            std::mt19937 generator (7);
+            std::uniform_real_distribution<float> noise (-0.5f, 0.5f);
+            const auto c = capture (sampleRate, 3.0, [&] (int) { return std::pair<float, float> { noise (generator), noise (generator) }; });
+
+            auto mean = 0.0, mono = 0.0;
+            for (int age = 0; age < c.getNumMoments(); ++age)
+                for (int b = 0; b < MonoLossCapture::numBands; ++b)
+                {
+                    mean += c.moment (age)[b].mean();
+                    mono += c.moment (age)[b].mono;
+                }
+
+            check (std::abs (10.0 * std::log10 (mean / mono) - 3.01) < 0.3, "mono loss: unrelated noise left and right loses about 3 dB");
+        }
+
+        // Time: the capture holds five seconds, and a fault shows up at the moment it happened.
+        {
+            const auto bassWithFault = [&] (double rate)
+            {
+                return [=] (int i)
+                {
+                    const auto t = (double) i / rate;
+                    const auto v = (float) std::sin (6.283185307179586 * 60.0 * t);
+                    return std::pair<float, float> { v, t >= 2.0 && t < 2.4 ? -v : v }; // right flips for 0.4 s
+                };
+            };
+
+            auto allRates = true;
+
+            for (const auto rate : { 44100.0, 48000.0, 96000.0 })
+            {
+                const auto c = capture (rate, 4.0, bassWithFault (rate));
+                const auto span = c.getCapacity() * c.getSecondsPerMoment();
+
+                // The moment whose window is centred on the given time.
+                const auto ageAt = [&] (double seconds)
+                {
+                    const auto centreOfNewest = c.getNumMoments() * c.getSamplesPerMoment() - c.getFftSize() / 2;
+                    return (int) std::lround ((centreOfNewest - seconds * rate) / c.getSamplesPerMoment());
+                };
+
+                allRates = allRates
+                        && span >= MonoLossCapture::captureSeconds && span < MonoLossCapture::captureSeconds + 0.05
+                        && c.getSecondsPerMoment() > 0.015 && c.getSecondsPerMoment() < 0.03
+                        && readAt (c, 60.0, ageAt (2.2)).lossDb > 30.0f
+                        && readAt (c, 60.0, ageAt (1.7)).lossDb < 0.5f
+                        && readAt (c, 60.0, ageAt (2.7)).lossDb < 0.5f
+                        && std::abs (readAt (c, 60.0, ageAt (2.2)).secondsAgo - (4.0 - 2.2 - 0.5 * c.getFftSize() / rate)) < 0.03;
+            }
+
+            check (allRates, "mono loss: at 44.1, 48 and 96 kHz the capture spans 5 s and a 0.4 s fault is found at its time");
+
+            const auto full = capture (sampleRate, 7.0, bassWithFault (sampleRate));
+            MonoLossReading reading;
+            check (full.getNumMoments() == full.getCapacity() && ! full.read (full.getCapacity(), 0, reading)
+                       && readAt (full, 60.0, full.getCapacity() - 1).lossDb < 0.5f,
+                   "mono loss: after more than 5 s the oldest moments are gone");
+        }
+
+        // The moments do not depend on the size of the blocks the audio arrives in.
+        {
+            std::mt19937 generator (11);
+            std::uniform_real_distribution<float> noise (-0.5f, 0.5f);
+            const auto signal = render (sampleRate, 1.5, [&] (int) { return std::pair<float, float> { noise (generator), noise (generator) }; });
+
+            MonoLossCapture whole, pieces;
+            whole.push (signal.first.data(), signal.second.data(), (int) signal.first.size());
+
+            for (int i = 0; i < (int) signal.first.size(); i += 337)
+                pieces.push (signal.first.data() + i, signal.second.data() + i, std::min (337, (int) signal.first.size() - i));
+
+            auto same = whole.getNumMoments() == pieces.getNumMoments() && whole.getNumMoments() > 60;
+            for (int age = 0; same && age < whole.getNumMoments(); ++age)
+                for (int b = 0; b < MonoLossCapture::numBands; ++b)
+                    same = same && whole.moment (age)[b].mono == pieces.moment (age)[b].mono && whole.moment (age)[b].left == pieces.moment (age)[b].left;
+
+            check (same, "mono loss: the block size does not change what is measured");
+        }
+
+        // The picture: cancelled is red, healthy is blue, and quiet leftovers are not flagged.
+        {
+            // Loud identical bass, a loud cancelled tone, and a cancelled tone 50 dB under them.
+            const auto c = capture (sampleRate, 1.0, [] (int i)
+            {
+                const auto t = 6.283185307179586 * (double) i / sampleRate;
+                const auto bass = (float) (0.5 * std::sin (60.0 * t));
+                const auto mid = (float) (0.5 * std::sin (1000.0 * t));
+                const auto faint = (float) (0.0015 * std::sin (6000.0 * t));
+                return std::pair<float, float> { bass + mid + faint, bass - mid - faint };
+            });
+
+            const auto colour = [&] (double hz, float sensitivityDb = 0.0f)
+            {
+                std::array<float, 3> rgb {};
+                MonoLossCapture::colourFor (c.moment (0)[bandNear (c, hz)], sensitivityDb, c.gatePower(), rgb[0], rgb[1], rgb[2]);
+                return rgb;
+            };
+
+            const auto healthy = colour (60.0), cancelled = colour (1000.0), faint = colour (6000.0, 40.0f);
+            check (healthy[2] > 2.0f * healthy[0] && healthy[2] > 0.3f, "mono loss: a healthy band is drawn blue");
+            check (cancelled[0] > 3.0f * cancelled[1] && cancelled[0] > 3.0f * cancelled[2] && cancelled[0] > 0.3f, "mono loss: a cancelled band is drawn red");
+            check (faint[2] > 2.0f * faint[0] && faint[2] > 0.1f && readAt (c, 6000.0).lossDb > 30.0f && ! readAt (c, 6000.0).significant,
+                   "mono loss: a cancelled band far under the loudest one is not flagged");
+
+            std::vector<Vertex> vertices;
+            std::vector<std::uint32_t> indices;
+            c.buildMesh (-0.8f, 0.9f, -0.7f, 0.6f, 0.0f, vertices, indices);
+
+            const auto inside = std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
+            {
+                return v.x >= -0.8f && v.x <= 0.9f && v.y >= -0.7f && v.y <= 0.6f;
+            });
+            const auto newestAtTheRight = std::max_element (vertices.begin(), vertices.end(), [] (const Vertex& a, const Vertex& b) { return a.x < b.x; })->x > 0.89f;
+
+            check (vertices.size() == (size_t) c.getNumMoments() * MonoLossCapture::numBands && inside && newestAtTheRight
+                       && indices.size() % 3 == 0 && ! indices.empty()
+                       && std::all_of (indices.begin(), indices.end(), [&] (std::uint32_t i) { return i < vertices.size(); }),
+                   "mono loss: the picture has one point per moment and band, inside its area, newest at the right");
+        }
     }
 
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);

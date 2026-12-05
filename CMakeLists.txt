@@ -22,6 +22,8 @@ FetchContent_MakeAvailable(JUCE)
 
 # Pure C++ analysis and geometry: no JUCE, so it can be unit tested on its own.
 add_library(CapsuleCore STATIC
+    src/Fft.cpp
+    src/MonoLossCapture.cpp
     src/SliceAnalyzer.cpp
     src/TunnelScene.cpp)
 target_include_directories(CapsuleCore PUBLIC src)

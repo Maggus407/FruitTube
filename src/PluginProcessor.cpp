@@ -10,12 +10,12 @@ CapsuleScopeProcessor::CapsuleScopeProcessor()
     for (auto& channel : fifoData)
         channel.assign ((size_t) fifoSize, 0.0f);
 
-    // Development aid for the standalone app only: CAPSULESCOPE_START_MODE=0|1|2 picks the
+    // Development aid for the standalone app only: CAPSULESCOPE_START_MODE=0|1|2|3 picks the
     // mode at launch, so each mode can be checked without clicking.
     if (wrapperType == wrapperType_Standalone)
         if (const auto startMode = juce::SystemStats::getEnvironmentVariable ("CAPSULESCOPE_START_MODE", {}); startMode.isNotEmpty())
             if (auto* mode = apvts.getParameter ("mode"))
-                mode->setValueNotifyingHost (mode->convertTo0to1 ((float) juce::jlimit (0, 2, startMode.getIntValue())));
+                mode->setValueNotifyingHost (mode->convertTo0to1 ((float) juce::jlimit (0, 3, startMode.getIntValue())));
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout CapsuleScopeProcessor::createParameters()
@@ -24,7 +24,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout CapsuleScopeProcessor::creat
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "mode", 1 }, "Mode",
-        juce::StringArray { "Frequency", "Phase", "Spikes" }, 0));
+        juce::StringArray { "Frequency", "Phase", "Spikes", "Mono" }, 0));
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "speed", 1 }, "Speed",
@@ -43,7 +43,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout CapsuleScopeProcessor::creat
     // Frequency mode: how wide a stretch of neighbouring frequencies the drawn outline is averaged over.
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "smoothing", 1 }, "Smoothing",
-        juce::StringArray { "Off", "1/12 oct", "1/6 oct", "1/3 oct" }, 1));
+        juce::StringArray { "Off", "1/12 oct", "1/6 oct", "1/3 oct" }, 0));
 
     return layout;
 }
