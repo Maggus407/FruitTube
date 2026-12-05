@@ -1,0 +1,30 @@
+#pragma once
+
+#include "PluginProcessor.h"
+#include "TunnelRenderer.h"
+
+/** Plugin window: the 3D view on top, mode buttons and two sliders underneath. */
+class CapsuleScopeEditor final : public juce::AudioProcessorEditor
+{
+public:
+    explicit CapsuleScopeEditor (CapsuleScopeProcessor&);
+    ~CapsuleScopeEditor() override = default;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void showMode (int index);
+
+    TunnelRenderer tunnel;
+
+    std::array<juce::TextButton, 3> modeButtons;
+    juce::Slider speedSlider, sensitivitySlider;
+    juce::Label speedLabel, sensitivityLabel;
+
+    // Attachments are declared last so they are destroyed before the controls they drive.
+    juce::ParameterAttachment modeAttachment;
+    juce::AudioProcessorValueTreeState::SliderAttachment speedAttachment, sensitivityAttachment;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CapsuleScopeEditor)
+};

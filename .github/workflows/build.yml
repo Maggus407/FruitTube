@@ -1,0 +1,27 @@
+name: Build Windows VST3
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -DCAPSULESCOPE_HOST_TEST_NO_EDITOR=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      # The build machine has no graphics card, so the window is not opened here.
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CapsuleScope-Windows-VST3
+          path: build/CapsuleScope_artefacts/Release/VST3
+          if-no-files-found: error

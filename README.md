@@ -1,0 +1,45 @@
+# CapsuleScope
+
+A 3D stereo visualizer plugin (VST3). You look into a round tunnel; the sound draws a
+shape in the circle and the shapes fly toward you and out of view. It does not change the audio.
+
+Three display modes, one active at a time:
+
+| Mode | What up/down and left/right mean |
+|---|---|
+| Frequency | Bass at the bottom, treble at the top. The right edge shows the right channel, the left edge the left channel. |
+| Phase | Classic vectorscope. Mono is a vertical line, out-of-phase material spreads sideways. |
+| Spikes | Peak level in each direction around the circle. Mono spikes straight up and down. |
+
+**Speed** sets how fast the shapes travel, **Sensitivity** scales the picture only.
+
+## Installing in FL Studio (Windows)
+
+1. Copy the folder `CapsuleScope.vst3` into `C:\Program Files\Common Files\VST3\`.
+2. In FL Studio: Options > Manage plugins > Find installed plugins.
+3. Add CapsuleScope to a mixer track, for example the master.
+
+If something looks wrong, please send your FL Studio version and a screenshot.
+
+## Building and testing (Linux)
+
+```
+cmake -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+- `CapsuleCoreTests` checks the maths with signals whose picture is known in advance.
+- `HostSmokeTest` loads the built VST3 like a DAW: audio must pass through bit-identical,
+  settings must survive save/restore, the window must open and close.
+
+The standalone app is at `build/CapsuleScope_artefacts/Release/Standalone/CapsuleScope`.
+It listens to an audio input and stays silent itself. On first start click **Settings...** in the
+yellow bar and untick "Mute audio input". To watch whatever your computer is playing, connect
+the monitor of your output device to the app's input in a PipeWire patchbay (for example qpwgraph).
+`CAPSULESCOPE_START_MODE=0|1|2` picks the mode at launch.
+
+## Windows build
+
+`.github/workflows/build.yml` builds the Windows VST3 on GitHub Actions and attaches it to the
+run as `CapsuleScope-Windows-VST3`.

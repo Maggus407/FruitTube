@@ -1,0 +1,117 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+CapsuleScopeProcessor::CapsuleScopeProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "state", createParameters())
+{
+    for (auto& channel : fifoData)
+        channel.assign ((size_t) fifoSize, 0.0f);
+
+    // Development aid for the standalone app only: CAPSULESCOPE_START_MODE=0|1|2 picks the
+    // mode at launch, so each mode can be checked without clicking.
+    if (wrapperType == wrapperType_Standalone)
+        if (const auto startMode = juce::SystemStats::getEnvironmentVariable ("CAPSULESCOPE_START_MODE", {}); startMode.isNotEmpty())
+            if (auto* mode = apvts.getParameter ("mode"))
+                mode->setValueNotifyingHost (mode->convertTo0to1 ((float) juce::jlimit (0, 2, startMode.getIntValue())));
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout CapsuleScopeProcessor::createParameters()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "mode", 1 }, "Mode",
+        juce::StringArray { "Frequency", "Phase", "Spikes" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "speed", 1 }, "Speed",
+        juce::NormalisableRange<float> (0.25f, 3.0f, 0.01f, 0.6f), 1.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "sensitivity", 1 }, "Sensitivity",
+        juce::NormalisableRange<float> (-12.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    return layout;
+}
+
+void CapsuleScopeProcessor::prepareToPlay (double sampleRate, int)
+{
+    displaySampleRate.store (sampleRate);
+}
+
+bool CapsuleScopeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto& output = layouts.getMainOutputChannelSet();
+
+    return layouts.getMainInputChannelSet() == output
+        && (output == juce::AudioChannelSet::mono() || output == juce::AudioChannelSet::stereo());
+}
+
+void CapsuleScopeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const auto numInputs = getTotalNumInputChannels();
+    const auto numSamples = buffer.getNumSamples();
+
+    for (auto channel = numInputs; channel < getTotalNumOutputChannels(); ++channel)
+        buffer.clear (channel, 0, numSamples);
+
+    if (numInputs > 0 && numSamples > 0)
+    {
+        const auto* left = buffer.getReadPointer (0);
+        const auto* right = buffer.getReadPointer (numInputs > 1 ? 1 : 0);
+
+        // If the display is closed or slow the FIFO fills up and newer audio is dropped,
+        // which only affects the picture.
+        const auto scope = fifo.write (juce::jmin (numSamples, fifo.getFreeSpace()));
+
+        std::copy_n (left, scope.blockSize1, fifoData[0].begin() + scope.startIndex1);
+        std::copy_n (right, scope.blockSize1, fifoData[1].begin() + scope.startIndex1);
+        std::copy_n (left + scope.blockSize1, scope.blockSize2, fifoData[0].begin() + scope.startIndex2);
+        std::copy_n (right + scope.blockSize1, scope.blockSize2, fifoData[1].begin() + scope.startIndex2);
+    }
+
+    // The standalone app listens to an input device; playing that back out would feed back.
+    if (wrapperType == wrapperType_Standalone)
+        buffer.clear();
+}
+
+int CapsuleScopeProcessor::readSamples (float* left, float* right, int maxSamples)
+{
+    const auto scope = fifo.read (juce::jmin (maxSamples, fifo.getNumReady()));
+
+    std::copy_n (fifoData[0].begin() + scope.startIndex1, scope.blockSize1, left);
+    std::copy_n (fifoData[1].begin() + scope.startIndex1, scope.blockSize1, right);
+    std::copy_n (fifoData[0].begin() + scope.startIndex2, scope.blockSize2, left + scope.blockSize1);
+    std::copy_n (fifoData[1].begin() + scope.startIndex2, scope.blockSize2, right + scope.blockSize1);
+
+    return scope.blockSize1 + scope.blockSize2;
+}
+
+void CapsuleScopeProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (const auto xml = apvts.copyState().createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void CapsuleScopeProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (const auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+juce::AudioProcessorEditor* CapsuleScopeProcessor::createEditor()
+{
+    return new CapsuleScopeEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new CapsuleScopeProcessor();
+}

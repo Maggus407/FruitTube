@@ -1,0 +1,86 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(CapsuleScope VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Link the MSVC runtime statically so the Windows plugin needs no redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+include(FetchContent)
+FetchContent_Declare(JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.17-security
+    GIT_SHALLOW    ON)
+FetchContent_MakeAvailable(JUCE)
+
+# Pure C++ analysis and geometry: no JUCE, so it can be unit tested on its own.
+add_library(CapsuleCore STATIC
+    src/SliceAnalyzer.cpp
+    src/TunnelScene.cpp)
+target_include_directories(CapsuleCore PUBLIC src)
+
+juce_add_plugin(CapsuleScope
+    COMPANY_NAME "CapsuleScope"
+    PLUGIN_MANUFACTURER_CODE Cpsc
+    PLUGIN_CODE Cps1
+    FORMATS VST3 Standalone
+    PRODUCT_NAME "CapsuleScope"
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    VST3_CATEGORIES Fx Analyzer
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+
+target_sources(CapsuleScope PRIVATE
+    src/PluginProcessor.cpp
+    src/PluginEditor.cpp
+    src/TunnelRenderer.cpp)
+
+target_compile_definitions(CapsuleScope PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_JACK=1
+    JUCE_ALSA=1)
+
+target_link_libraries(CapsuleScope
+    PRIVATE
+        CapsuleCore
+        juce::juce_audio_utils
+        juce::juce_opengl
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
+enable_testing()
+add_executable(CapsuleCoreTests tests/CapsuleCoreTests.cpp)
+target_link_libraries(CapsuleCoreTests PRIVATE CapsuleCore)
+add_test(NAME CapsuleCoreTests COMMAND CapsuleCoreTests)
+
+# Loads the built VST3 like a DAW would. Pass --no-editor on machines without a display.
+option(CAPSULESCOPE_HOST_TEST_NO_EDITOR "Skip opening the plugin window in HostSmokeTest" OFF)
+juce_add_console_app(HostSmokeTest PRODUCT_NAME "HostSmokeTest")
+target_sources(HostSmokeTest PRIVATE tests/HostSmokeTest.cpp)
+target_compile_definitions(HostSmokeTest PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0)
+target_link_libraries(HostSmokeTest PRIVATE
+    juce::juce_audio_utils
+    juce::juce_recommended_config_flags)
+add_dependencies(HostSmokeTest CapsuleScope_VST3)
+add_test(NAME HostSmokeTest
+    COMMAND HostSmokeTest
+        "$<TARGET_GENEX_EVAL:CapsuleScope_VST3,$<TARGET_PROPERTY:CapsuleScope_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>"
+        "$<$<BOOL:${CAPSULESCOPE_HOST_TEST_NO_EDITOR}>:--no-editor>")
