@@ -25,6 +25,7 @@ add_library(CapsuleCore STATIC
     src/SliceAnalyzer.cpp
     src/TunnelScene.cpp)
 target_include_directories(CapsuleCore PUBLIC src)
+set_target_properties(CapsuleCore PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 juce_add_plugin(CapsuleScope
     COMPANY_NAME "CapsuleScope"
@@ -49,9 +50,12 @@ target_compile_definitions(CapsuleScope PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
-    JUCE_JACK=1
-    JUCE_ALSA=1)
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+# JACK support needs the JACK headers, which only the Linux development machine has.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(CapsuleScope PUBLIC JUCE_JACK=1 JUCE_ALSA=1)
+endif()
 
 target_link_libraries(CapsuleScope
     PRIVATE
