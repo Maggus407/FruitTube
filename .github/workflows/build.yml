@@ -52,7 +52,8 @@ jobs:
         working-directory: build/CapsuleScope_artefacts/Release/VST3
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then
-            lipo -verify_arch arm64 x86_64 CapsuleScope.vst3/Contents/MacOS/CapsuleScope
+            lipo CapsuleScope.vst3/Contents/MacOS/CapsuleScope -verify_arch arm64 x86_64
+            codesign --force --sign - CapsuleScope.vst3
             codesign --verify --deep --strict CapsuleScope.vst3
           fi
           cmake -E tar cf "$GITHUB_WORKSPACE/${{ matrix.platform }}.zip" --format=zip CapsuleScope.vst3
