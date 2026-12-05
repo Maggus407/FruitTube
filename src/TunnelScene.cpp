@@ -194,11 +194,13 @@ void addSheet (const std::vector<LinePoint>& line, Colour colour, float opacity,
     }
 }
 
-/** Lines get thicker the nearer they are, but never thinner than about a pixel. */
+/** Fine lines: about one to three pixels wide whatever the zoom, a little wider when nearer
+    so depth still reads. Measured in pixels because a width that grows with the zoom turns
+    a detailed outline into one thick glowing band. */
 float lineHalfWidth (float scale, float viewHeightPixels, float thickness)
 {
     const auto pixel = 2.0f / std::max (viewHeightPixels, 1.0f);
-    return std::clamp (thickness * (0.0016f + 0.0052f * scale), 0.9f * pixel, 0.02f);
+    return pixel * std::clamp (thickness * (0.62f + 0.25f * scale), 0.8f, 1.6f);
 }
 } // namespace
 
@@ -412,8 +414,10 @@ void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPix
         const auto z = zAtAge (age);
         line.clear();
 
+        // A fine line carries less light than a thick one, so quiet parts are lifted a little
+        // to stay visible; silence (intensity 0) still draws nothing.
         for (const auto& point : flying.slice.points)
-            add (point.x, point.y, z, point.intensity * fade, thickness * sliceThickness (flying.mode));
+            add (point.x, point.y, z, std::pow (point.intensity, 0.6f) * fade, thickness * sliceThickness (flying.mode));
 
         // The sheet melts away together with its line at the back end.
         if (sheet && flying.slice.filled)

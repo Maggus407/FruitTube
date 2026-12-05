@@ -74,7 +74,7 @@ public:
     int getNumSlices() const { return count; } // history only, without the live slice
 
     /** Builds the mesh. aspect = width / height, viewHeightPixels is used to keep
-        distant lines at least about one pixel wide. */
+        every line fine: about two to three pixels wide at any zoom. */
     void build (const Camera& camera, float aspect, float viewHeightPixels,
                 std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
 
