@@ -16,12 +16,20 @@ public:
 
     void paint (juce::Graphics&) override;
 
+    // Drag turns the capsule, the wheel moves closer or away, a double click resets the view.
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
 private:
     void newOpenGLContextCreated() override;
     void renderOpenGL() override;
     void openGLContextClosing() override;
 
     int pullAudio();
+    capsule::Camera getCamera() const;
+    void setCamera (const capsule::Camera&);
 
     CapsuleScopeProcessor& processor;
     std::atomic<float>* modeParameter = nullptr;
@@ -33,6 +41,12 @@ private:
     juce::String shaderError;
     unsigned int vertexBuffer = 0, indexBuffer = 0;
     int positionAttribute = -1, colourAttribute = -1, edgeAttribute = -1;
+
+    // Written by the mouse on the message thread, read on the OpenGL thread.
+    std::atomic<float> cameraYaw { capsule::Camera().yaw };
+    std::atomic<float> cameraPitch { capsule::Camera().pitch };
+    std::atomic<float> cameraDistance { capsule::Camera().distance };
+    capsule::Camera dragStart;
 
     // Everything below is only touched on the OpenGL thread.
     capsule::SliceAnalyzer analyzer;

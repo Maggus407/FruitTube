@@ -3,6 +3,19 @@
 namespace
 {
 constexpr int controlBarHeight = 56;
+constexpr int descriptionHeight = 24;
+
+// How to read the picture in each mode, shown under the view. German like the O/U letters;
+// umlauts are spelled as UTF-8 escapes so every compiler reads them the same way.
+juce::String modeText (int mode)
+{
+    switch (mode)
+    {
+        case 0:  return juce::String::fromUTF8 ("Frequency: Bass unten, H\xc3\xb6hen oben. Breite rechts = rechter Kanal, links = linker Kanal.");
+        case 1:  return juce::String::fromUTF8 ("Phase: Stereobild. Senkrechte Linie = Mono, je breiter desto mehr Stereo, waagerecht = gegenphasig.");
+        default: return juce::String::fromUTF8 ("Spikes: Pegel je Richtung. Zacken nach oben/unten = Mono, zur Seite = Stereo.");
+    }
+}
 const juce::Colour barColour { 0xff0d0f1a };
 const juce::Colour accentColour { 0xff3ec8ff };
 } // namespace
@@ -30,6 +43,7 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
         button.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
         button.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0)
                                   | (i + 1 < modeButtons.size() ? juce::Button::ConnectedOnRight : 0));
+        button.setTooltip (modeText ((int) i));
         button.onClick = [this, i]
         {
             if (modeButtons[i].getToggleState())
@@ -57,6 +71,15 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
     setUpSlider (speedSlider, speedLabel, "Speed");
     setUpSlider (sensitivitySlider, sensitivityLabel, "Sensitivity");
 
+    speedSlider.setTooltip ("Wie schnell der Verlauf nach hinten wandert.");
+    sensitivitySlider.setTooltip (juce::String::fromUTF8 ("Macht nur das Bild gr\xc3\xb6\xc3\x9f" "er oder kleiner. Der Ton bleibt gleich."));
+
+    modeDescription.setJustificationType (juce::Justification::centred);
+    modeDescription.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.8f));
+    modeDescription.setFont (juce::FontOptions (13.0f));
+    modeDescription.setMinimumHorizontalScale (0.6f);
+    addAndMakeVisible (modeDescription);
+
     modeAttachment.sendInitialUpdate();
 
     setResizable (true, true);
@@ -68,6 +91,8 @@ void CapsuleScopeEditor::showMode (int index)
 {
     for (size_t i = 0; i < modeButtons.size(); ++i)
         modeButtons[i].setToggleState ((int) i == index, juce::dontSendNotification);
+
+    modeDescription.setText (modeText (index), juce::dontSendNotification);
 }
 
 void CapsuleScopeEditor::paint (juce::Graphics& g)
@@ -79,6 +104,7 @@ void CapsuleScopeEditor::resized()
 {
     auto area = getLocalBounds();
     auto bar = area.removeFromBottom (controlBarHeight).reduced (12, 12);
+    modeDescription.setBounds (area.removeFromBottom (descriptionHeight).reduced (12, 0));
     tunnel.setBounds (area);
 
     auto buttons = bar.removeFromLeft (juce::jmin (300, bar.getWidth() / 2));

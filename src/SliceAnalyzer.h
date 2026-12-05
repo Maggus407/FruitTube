@@ -45,13 +45,15 @@ public:
     void reset();
 
     /** left/right must each hold windowSize samples, oldest first.
-        gain is a linear factor applied to the display only. */
-    void analyze (Mode mode, const float* left, const float* right, float gain, Slice& out);
+        gain is a linear factor applied to the display only.
+        seconds is the time since the previous call; the smoothing follows real time,
+        so the picture behaves the same at any frame rate. */
+    void analyze (Mode mode, const float* left, const float* right, float gain, double seconds, Slice& out);
 
 private:
-    void analyzeFrequency (const float* left, const float* right, float gain, Slice& out);
+    void analyzeFrequency (const float* left, const float* right, float gain, float steps, Slice& out);
     void analyzePhase (const float* left, const float* right, float gain, Slice& out);
-    void analyzeSpikes (const float* left, const float* right, float gain, Slice& out);
+    void analyzeSpikes (const float* left, const float* right, float gain, float steps, Slice& out);
 
     void updateBands();
     void powerSpectrum (const float* samples, std::vector<float>& power);

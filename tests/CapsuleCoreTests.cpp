@@ -1,4 +1,4 @@
-// Checks the analysis and tunnel geometry with signals whose picture is known in advance.
+// Checks the analysis and capsule geometry with signals whose picture is known in advance.
 
 #include "SliceAnalyzer.h"
 #include "TunnelScene.h"
@@ -55,7 +55,7 @@ Slice run (Mode mode, const Stereo& signal, float gain = 1.0f)
 
     Slice slice;
     for (int i = 0; i < 20; ++i) // let the smoothing settle
-        analyzer.analyze (mode, signal.left.data(), signal.right.data(), gain, slice);
+        analyzer.analyze (mode, signal.left.data(), signal.right.data(), gain, 1.0 / 25.0, slice);
 
     return slice;
 }
@@ -160,41 +160,87 @@ int main()
         check (insideUnitCircle (run (Mode::spikes, loud, 16.0f)), "spikes: loud noise stays inside the circle");
     }
 
-    // Tunnel motion
+    // Smoothing follows real time, not the number of calls.
     {
+        const auto tone = sine (1000.0f, 1.0f, 1.0f);
+
+        const auto widthAfter = [&tone] (int calls, double secondsPerCall)
+        {
+            SliceAnalyzer analyzer;
+            analyzer.setSampleRate (sampleRate);
+            Slice slice;
+
+            for (int i = 0; i < calls; ++i)
+                analyzer.analyze (Mode::frequency, tone.left.data(), tone.right.data(), 1.0f, secondsPerCall, slice);
+
+            return maxOf (slice, [] (const Point& p) { return p.x; });
+        };
+
+        const auto slow = widthAfter (2, 1.0 / 25.0);
+        const auto fast = widthAfter (12, 1.0 / 150.0);
+        check (slow > 0.1f && std::abs (slow - fast) < 0.01f, "frequency: same picture after the same time at 25 and 150 fps");
+    }
+
+    // The capsule in 3D
+    {
+        const Camera camera;
+        const auto front = TunnelScene::project (0.0f, 0.0f, TunnelScene::zAtAge (0.0f), camera);
+        const auto back = TunnelScene::project (0.0f, 0.0f, TunnelScene::zAtAge (1.0f), camera);
+        check (front.scale > back.scale * 1.3f, "capsule: the front end is nearer and drawn larger than the back end");
+        check (std::hypot (front.x - back.x, front.y - back.y) > 0.6f,
+               "capsule: new and old shapes sit side by side instead of on top of each other");
+
+        Camera straight;
+        straight.yaw = 0.0f;
+        straight.pitch = 0.0f;
+        const auto onAxis = TunnelScene::project (0.0f, 0.0f, 1.0f, straight);
+        check (std::abs (onAxis.x) < 1.0e-5f && std::abs (onAxis.y) < 1.0e-5f, "capsule: looking straight down the axis keeps it centred");
+
         TunnelScene scene;
         const auto mono = sine (440.0f, 1.0f, 1.0f);
         SliceAnalyzer analyzer;
 
-        auto spawned = 0;
+        auto copies = 0;
         for (int frame = 0; frame < 600; ++frame) // ten seconds at 60 fps
         {
-            if (scene.advance (1.0 / 60.0, 1.0f))
-            {
-                analyzer.analyze (Mode::phase, mono.left.data(), mono.right.data(), 1.0f, scene.pushSlice (Mode::phase));
-                ++spawned;
-            }
+            copies += scene.advance (1.0 / 60.0, 1.0f) ? 1 : 0;
+            analyzer.analyze (Mode::phase, mono.left.data(), mono.right.data(), 1.0f, 1.0 / 60.0, scene.liveSlice (Mode::phase));
         }
 
-        check (spawned > 200, "tunnel: slices keep spawning");
-        check (scene.getNumSlices() > TunnelScene::maxSlices * 2 / 3 && scene.getNumSlices() <= TunnelScene::maxSlices, "tunnel: tunnel stays filled, never over capacity");
+        check (copies > 300, "capsule: the live shape keeps leaving copies behind");
+        check (scene.getNumSlices() > TunnelScene::maxSlices * 2 / 3 && scene.getNumSlices() <= TunnelScene::maxSlices,
+               "capsule: history stays filled, never over capacity");
 
         std::vector<Vertex> vertices;
         std::vector<std::uint32_t> indices;
-        scene.build (1.5f, 600.0f, vertices, indices);
+        constexpr float aspect = 760.0f / 544.0f; // the default window
+        scene.build (camera, aspect, 544.0f, vertices, indices);
 
         const auto valid = std::all_of (indices.begin(), indices.end(), [&] (std::uint32_t i) { return i < vertices.size(); })
                         && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
                            { return std::isfinite (v.x) && std::isfinite (v.y) && v.a >= 0.0f && v.a <= 1.0f; });
-        check (! vertices.empty() && indices.size() % 3 == 0 && valid, "tunnel: mesh is well formed");
+        check (! vertices.empty() && indices.size() % 3 == 0 && valid, "capsule: mesh is well formed");
 
-        // With the audio stopped, everything must fly out of view.
-        for (int frame = 0; frame < 120; ++frame)
-            scene.advance (1.0 / 60.0, 1.0f);
-        check (scene.getNumSlices() == 0, "tunnel: slices leave the view after travelling the tunnel");
+        check (std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v) { return std::abs (v.x) <= 1.0f && std::abs (v.y) <= 1.0f; }),
+               "capsule: the default view shows the whole capsule");
 
-        check (TunnelScene::radiusAtDepth (0.0f) < 0.3f && TunnelScene::radiusAtDepth (1.0f) > 2.0f,
-               "tunnel: shapes start small and end past the edge of the view");
+        // Closest zoom from every side: nothing may end up behind the viewer.
+        auto finite = true;
+        for (int i = 0; i < 64; ++i)
+        {
+            Camera close;
+            close.distance = Camera::minDistance;
+            close.yaw = 0.1f * (float) i;
+            close.pitch = Camera::maxPitch * std::sin (0.37f * (float) i);
+            scene.build (close, aspect, 544.0f, vertices, indices);
+
+            finite = finite && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
+                                            { return std::isfinite (v.x) && std::isfinite (v.y) && std::abs (v.x) < 20.0f && std::abs (v.y) < 20.0f; });
+        }
+        check (finite, "capsule: zoomed all the way in, the mesh stays sane from every angle");
+
+        scene.clear();
+        check (scene.getNumSlices() == 0, "capsule: clear empties the history");
     }
 
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);

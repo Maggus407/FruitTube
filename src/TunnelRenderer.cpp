@@ -1,5 +1,6 @@
 #include "TunnelRenderer.h"
 
+#include <cmath>
 #include <cstddef>
 
 namespace
@@ -64,26 +65,75 @@ TunnelRenderer::~TunnelRenderer()
     context.detach();
 }
 
+capsule::Camera TunnelRenderer::getCamera() const
+{
+    capsule::Camera camera;
+    camera.yaw = cameraYaw.load();
+    camera.pitch = cameraPitch.load();
+    camera.distance = cameraDistance.load();
+    return camera;
+}
+
+void TunnelRenderer::setCamera (const capsule::Camera& camera)
+{
+    cameraYaw = camera.yaw;
+    cameraPitch = juce::jlimit (-capsule::Camera::maxPitch, capsule::Camera::maxPitch, camera.pitch);
+    cameraDistance = juce::jlimit (capsule::Camera::minDistance, capsule::Camera::maxDistance, camera.distance);
+    repaint(); // the direction letters move with the capsule
+}
+
+void TunnelRenderer::mouseDown (const juce::MouseEvent&)
+{
+    dragStart = getCamera();
+}
+
+void TunnelRenderer::mouseDrag (const juce::MouseEvent& event)
+{
+    constexpr float radiansPerPixel = 0.008f;
+
+    auto camera = dragStart;
+    camera.yaw += radiansPerPixel * (float) event.getDistanceFromDragStartX();
+    camera.pitch += radiansPerPixel * (float) event.getDistanceFromDragStartY();
+    setCamera (camera);
+}
+
+void TunnelRenderer::mouseDoubleClick (const juce::MouseEvent&)
+{
+    setCamera ({});
+}
+
+void TunnelRenderer::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+{
+    auto camera = getCamera();
+    camera.distance *= std::exp (-wheel.deltaY);
+    setCamera (camera);
+}
+
 void TunnelRenderer::paint (juce::Graphics& g)
 {
-    // Drawn on top of the OpenGL picture: only the direction letters.
+    // Drawn on top of the OpenGL picture: only the direction letters, just outside
+    // the front rim of the capsule, where the live shape is.
     const auto bounds = getLocalBounds().toFloat();
     const auto centre = bounds.getCentre();
-    const auto reachY = bounds.getHeight() * 0.5f - 16.0f;
-    const auto reachX = juce::jmin (bounds.getHeight() * 0.5f * 0.9f, bounds.getWidth() * 0.5f - 16.0f);
+    const auto halfHeight = bounds.getHeight() * 0.5f;
+    const auto camera = getCamera();
+    const auto frontZ = capsule::TunnelScene::zAtAge (0.0f);
 
     g.setColour (juce::Colours::white.withAlpha (0.55f));
     g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
 
     const auto letter = [&] (const char* text, float x, float y)
     {
-        g.drawText (text, juce::Rectangle<float> (24.0f, 24.0f).withCentre ({ x, y }), juce::Justification::centred);
+        const auto p = capsule::TunnelScene::project (x, y, frontZ, camera);
+        const juce::Point<float> position { centre.x + p.x * halfHeight, centre.y - p.y * halfHeight };
+        g.drawText (text, juce::Rectangle<float> (24.0f, 24.0f).withCentre (position), juce::Justification::centred);
     };
 
-    letter ("L", centre.x - reachX, centre.y);
-    letter ("R", centre.x + reachX, centre.y);
-    letter ("O", centre.x, centre.y - reachY);
-    letter ("U", centre.x, centre.y + reachY);
+    constexpr float reach = 1.14f;
+    letter ("L", -reach, 0.0f);
+    letter ("R", reach, 0.0f);
+    letter ("O", 0.0f, reach);
+    letter ("U", 0.0f, -reach);
 
     if (shaderError.isNotEmpty())
     {
@@ -203,13 +253,13 @@ void TunnelRenderer::renderOpenGL()
     const auto speed = speedParameter->load();
     const auto gain = juce::Decibels::decibelsToGain (sensitivityParameter->load());
 
-    if (scene.advance (elapsed, speed))
-    {
-        analyzer.setSampleRate (processor.getDisplaySampleRate());
-        analyzer.analyze (mode, windowLeft.data(), windowRight.data(), gain, scene.pushSlice (mode));
-    }
+    // The history moves on first, so the copy it takes is the shape of the previous frame;
+    // then the live shape is worked out afresh, every frame.
+    scene.advance (elapsed, speed);
+    analyzer.setSampleRate (processor.getDisplaySampleRate());
+    analyzer.analyze (mode, windowLeft.data(), windowRight.data(), gain, elapsed, scene.liveSlice (mode));
 
-    scene.build ((float) width / (float) height, (float) height, vertices, indices);
+    scene.build (getCamera(), (float) width / (float) height, (float) height, vertices, indices);
 
     if (indices.empty())
         return;

@@ -12,6 +12,9 @@ constexpr float pi = 3.14159265358979323846f;
 constexpr float invSqrt2 = 0.70710678118654752440f;
 constexpr float floorDb = -66.0f; // frequency mode: quietest level that is still drawn
 
+// The smoothing constants below are "per step"; this many steps pass per second.
+constexpr double smoothingStepsPerSecond = 25.0;
+
 // In-place iterative radix-2 FFT. data.size() must be a power of two.
 void fft (std::vector<std::complex<float>>& data)
 {
@@ -93,13 +96,15 @@ void SliceAnalyzer::reset()
     spikeLevel.fill (0.0f);
 }
 
-void SliceAnalyzer::analyze (Mode mode, const float* left, const float* right, float gain, Slice& out)
+void SliceAnalyzer::analyze (Mode mode, const float* left, const float* right, float gain, double seconds, Slice& out)
 {
+    const auto steps = (float) (std::clamp (seconds, 0.0, 0.1) * smoothingStepsPerSecond);
+
     switch (mode)
     {
-        case Mode::frequency: analyzeFrequency (left, right, gain, out); break;
+        case Mode::frequency: analyzeFrequency (left, right, gain, steps, out); break;
         case Mode::phase:     analyzePhase (left, right, gain, out); break;
-        case Mode::spikes:    analyzeSpikes (left, right, gain, out); break;
+        case Mode::spikes:    analyzeSpikes (left, right, gain, steps, out); break;
     }
 }
 
@@ -164,7 +169,7 @@ float SliceAnalyzer::bandPower (const std::vector<float>& power, int band) const
     return peak;
 }
 
-void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, float gain, Slice& out)
+void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, float gain, float steps, Slice& out)
 {
     powerSpectrum (left, powerL);
     powerSpectrum (right, powerR);
@@ -175,10 +180,13 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
         return std::clamp ((db - floorDb) / -floorDb, 0.0f, 1.0f);
     };
 
-    const auto smooth = [] (float& state, float target)
+    // Rise quickly, fall slowly: steadies the outline without hiding transients.
+    const auto rise = 1.0f - std::pow (1.0f - 0.6f, steps);
+    const auto fall = 1.0f - std::pow (1.0f - 0.2f, steps);
+
+    const auto smooth = [rise, fall] (float& state, float target)
     {
-        // Rise quickly, fall slowly: steadies the outline without hiding transients.
-        state += (target > state ? 0.6f : 0.2f) * (target - state);
+        state += (target > state ? rise : fall) * (target - state);
     };
 
     for (int b = 0; b < numBands; ++b)
@@ -236,7 +244,7 @@ void SliceAnalyzer::analyzePhase (const float* left, const float* right, float g
     }
 }
 
-void SliceAnalyzer::analyzeSpikes (const float* left, const float* right, float gain, Slice& out)
+void SliceAnalyzer::analyzeSpikes (const float* left, const float* right, float gain, float steps, Slice& out)
 {
     spikePeak.fill (0.0f);
 
@@ -255,8 +263,10 @@ void SliceAnalyzer::analyzeSpikes (const float* left, const float* right, float 
         spikePeak[bin] = std::max (spikePeak[bin], radius);
     }
 
+    const auto decay = std::pow (0.82f, steps);
+
     for (size_t b = 0; b < (size_t) numSpikeBins; ++b)
-        spikeLevel[b] = std::max (spikePeak[b], spikeLevel[b] * 0.82f);
+        spikeLevel[b] = std::max (spikePeak[b], spikeLevel[b] * decay);
 
     out.closed = true;
     out.points.resize ((size_t) numSpikeBins);

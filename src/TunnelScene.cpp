@@ -9,10 +9,12 @@ namespace capsule
 namespace
 {
 constexpr float pi = 3.14159265358979323846f;
+constexpr float invSqrt2 = 0.70710678118654752440f;
 
-// Tunnel wall radius on screen at the far end and where it leaves past the camera.
-constexpr float farRadius = 0.16f;
-constexpr float nearRadius = 2.6f;
+// The capsule: a tube of radius 1 around the z axis with a rounded cap on each end.
+constexpr float halfLength = 1.6f; // of the straight part
+constexpr float capDepth = 0.7f;   // how far each cap bulges out
+constexpr float focalLength = 2.6f;
 
 struct Colour
 {
@@ -30,25 +32,27 @@ float smoothstep (float edge0, float edge1, float x)
     return t * t * (3.0f - 2.0f * t);
 }
 
-// Fades shapes in at the far end and out as they pass the viewer.
-float depthFade (float depth)
+// The history dims toward the back end and fades out completely just before it.
+float ageFade (float age)
 {
-    return smoothstep (0.0f, 0.08f, depth) * (1.0f - smoothstep (0.72f, 1.0f, depth));
+    return (1.0f - 0.5f * age) * (1.0f - smoothstep (0.7f, 1.0f, age));
 }
 
-Colour sliceColour (Mode mode, float depth)
+Colour sliceColour (Mode mode, float age)
 {
+    const auto t = 1.0f - age;
+
     switch (mode)
     {
-        case Mode::frequency: return mix ({ 0.50f, 0.22f, 1.00f }, { 0.25f, 0.95f, 1.00f }, depth);
-        case Mode::phase:     return mix ({ 0.05f, 0.65f, 0.55f }, { 0.95f, 1.00f, 0.35f }, depth);
-        case Mode::spikes:    return mix ({ 0.85f, 0.15f, 0.75f }, { 1.00f, 0.70f, 0.20f }, depth);
+        case Mode::frequency: return mix ({ 0.50f, 0.22f, 1.00f }, { 0.25f, 0.95f, 1.00f }, t);
+        case Mode::phase:     return mix ({ 0.05f, 0.65f, 0.55f }, { 0.95f, 1.00f, 0.35f }, t);
+        case Mode::spikes:    return mix ({ 0.85f, 0.15f, 0.75f }, { 1.00f, 0.70f, 0.20f }, t);
     }
 
     return { 1.0f, 1.0f, 1.0f };
 }
 
-// A phase trace is a dense scribble; drawn at full strength, ninety of them stacked
+// A phase trace is a dense scribble; drawn at full strength, the stacked history
 // would burn out to solid white.
 float sliceOpacity (Mode mode)
 {
@@ -62,12 +66,38 @@ float sliceThickness (Mode mode)
 
 struct LinePoint
 {
-    float x, y;  // view units: half the view height = 1
+    float x, y;      // view units: half the view height = 1
     float alpha;
+    float halfWidth; // view units
+};
+
+/** The camera with its trigonometry worked out once, for projecting many points. */
+struct Projector
+{
+    explicit Projector (const Camera& camera)
+        : cosYaw (std::cos (camera.yaw)), sinYaw (std::sin (camera.yaw)),
+          cosPitch (std::cos (camera.pitch)), sinPitch (std::sin (camera.pitch)),
+          distance (std::clamp (camera.distance, Camera::minDistance, Camera::maxDistance))
+    {
+    }
+
+    ScreenPoint operator() (float x, float y, float z) const
+    {
+        // Turn the capsule (yaw around the vertical axis, then pitch), then step back from it.
+        const auto x1 = x * cosYaw + z * sinYaw;
+        const auto z1 = z * cosYaw - x * sinYaw;
+        const auto y2 = y * cosPitch - z1 * sinPitch;
+        const auto z2 = y * sinPitch + z1 * cosPitch;
+
+        const auto scale = focalLength / std::max (distance - z2, 0.2f);
+        return { x1 * scale, y2 * scale, scale };
+    }
+
+    float cosYaw, sinYaw, cosPitch, sinPitch, distance;
 };
 
 /** Appends a polyline as a ribbon of triangles (two vertices per point). */
-void addRibbon (const std::vector<LinePoint>& line, bool closed, float halfWidth, Colour colour, float aspect,
+void addRibbon (const std::vector<LinePoint>& line, bool closed, Colour colour, float aspect,
                 std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices)
 {
     const auto n = (int) line.size();
@@ -98,8 +128,8 @@ void addRibbon (const std::vector<LinePoint>& line, bool closed, float halfWidth
             ty = 0.0f;
         }
 
-        const auto nx = -ty * halfWidth;
-        const auto ny = tx * halfWidth;
+        const auto nx = -ty * point.halfWidth;
+        const auto ny = tx * point.halfWidth;
 
         vertices.push_back ({ (point.x + nx) / aspect, point.y + ny, colour.r, colour.g, colour.b, point.alpha, -1.0f });
         vertices.push_back ({ (point.x - nx) / aspect, point.y - ny, colour.r, colour.g, colour.b, point.alpha, 1.0f });
@@ -116,10 +146,11 @@ void addRibbon (const std::vector<LinePoint>& line, bool closed, float halfWidth
     }
 }
 
-float lineHalfWidth (float radius, float viewHeightPixels, float thickness)
+/** Lines get thicker the nearer they are, but never thinner than about a pixel. */
+float lineHalfWidth (float scale, float viewHeightPixels, float thickness)
 {
     const auto pixel = 2.0f / std::max (viewHeightPixels, 1.0f);
-    return std::clamp (thickness * (0.0022f + 0.0032f * radius), 0.9f * pixel, 0.02f);
+    return std::clamp (thickness * (0.0016f + 0.0052f * scale), 0.9f * pixel, 0.02f);
 }
 } // namespace
 
@@ -130,12 +161,18 @@ TunnelScene::TunnelScene()
 
     for (auto& flying : ring)
         flying.slice.points.reserve (512);
+
+    live.slice.points.reserve (512);
 }
 
-float TunnelScene::radiusAtDepth (float depth)
+float TunnelScene::zAtAge (float age)
 {
-    // Exponential growth: every shape zooms toward the viewer at a constant rate.
-    return farRadius * std::pow (nearRadius / farRadius, depth);
+    return halfLength - 2.0f * halfLength * age;
+}
+
+ScreenPoint TunnelScene::project (float x, float y, float z, const Camera& camera)
+{
+    return Projector (camera) (x, y, z);
 }
 
 void TunnelScene::clear()
@@ -143,11 +180,18 @@ void TunnelScene::clear()
     head = 0;
     count = 0;
     sinceLastSlice = 1.0f;
+    live.slice.points.clear();
 }
 
-const TunnelScene::FlyingSlice& TunnelScene::sliceAt (int age) const
+const TunnelScene::FlyingSlice& TunnelScene::sliceAt (int index) const
 {
-    return ring[(size_t) ((head + age) % maxSlices)];
+    return ring[(size_t) ((head + index) % maxSlices)];
+}
+
+Slice& TunnelScene::liveSlice (Mode mode)
+{
+    live.mode = mode;
+    return live.slice;
 }
 
 bool TunnelScene::advance (double seconds, float speed)
@@ -155,9 +199,9 @@ bool TunnelScene::advance (double seconds, float speed)
     const auto step = (float) std::clamp (seconds, 0.0, 0.1) * std::max (speed, 0.0f) / travelSeconds;
 
     for (int i = 0; i < count; ++i)
-        ring[(size_t) ((head + i) % maxSlices)].depth += step;
+        ring[(size_t) ((head + i) % maxSlices)].age += step;
 
-    while (count > 0 && sliceAt (0).depth >= 1.0f)
+    while (count > 0 && sliceAt (0).age >= 1.0f)
     {
         head = (head + 1) % maxSlices;
         --count;
@@ -172,11 +216,11 @@ bool TunnelScene::advance (double seconds, float speed)
         return false;
 
     sinceLastSlice = std::min (sinceLastSlice - spacing, spacing);
-    return true;
-}
 
-Slice& TunnelScene::pushSlice (Mode mode)
-{
+    if (live.slice.points.size() < 2)
+        return false;
+
+    // Leave a copy of the live shape behind; it drifts to the back from here on.
     if (count == maxSlices)
     {
         head = (head + 1) % maxSlices;
@@ -186,82 +230,119 @@ Slice& TunnelScene::pushSlice (Mode mode)
     auto& flying = ring[(size_t) ((head + count) % maxSlices)];
     ++count;
 
-    flying.mode = mode;
-    flying.depth = 0.0f;
-    flying.slice.points.clear();
-    return flying.slice;
+    flying.mode = live.mode;
+    flying.age = sinceLastSlice;
+    flying.slice.closed = live.slice.closed;
+    flying.slice.points.assign (live.slice.points.begin(), live.slice.points.end());
+    return true;
 }
 
-void TunnelScene::build (float aspect, float viewHeightPixels,
+void TunnelScene::build (const Camera& camera, float aspect, float viewHeightPixels,
                          std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const
 {
     vertices.clear();
     indices.clear();
 
     aspect = std::max (aspect, 0.01f);
+    const Projector project (camera);
+
     std::vector<LinePoint> line;
     line.reserve (512);
 
+    const auto add = [&] (float x, float y, float z, float alpha, float thickness)
+    {
+        const auto p = project (x, y, z);
+        line.push_back ({ p.x, p.y, alpha, lineHalfWidth (p.scale, viewHeightPixels, thickness) });
+    };
+
     const Colour wallColour { 0.35f, 0.45f, 0.75f };
 
-    // Rails along the tunnel: the four main directions, plus fainter diagonals.
+    // Rails from the tip of the front cap along the tube to the tip of the back cap:
+    // the four main directions, plus fainter diagonals.
     for (int rail = 0; rail < 8; ++rail)
     {
         const auto angle = (float) rail * pi / 4.0f;
         const auto strength = rail % 2 == 0 ? 0.20f : 0.09f;
+        const auto c = std::cos (angle);
+        const auto s = std::sin (angle);
 
         line.clear();
-        constexpr int steps = 16;
+        constexpr int capSteps = 8;
+        constexpr int tubeSteps = 6;
 
-        for (int i = 0; i <= steps; ++i)
+        for (int i = 0; i <= capSteps; ++i)
         {
-            const auto depth = (float) i / (float) steps;
-            const auto radius = radiusAtDepth (depth);
-            line.push_back ({ radius * std::cos (angle), radius * std::sin (angle), strength * (0.3f + 0.7f * depth) });
+            const auto t = 0.5f * pi * (float) i / (float) capSteps;
+            add (c * std::sin (t), s * std::sin (t), halfLength + capDepth * std::cos (t), strength, 0.8f);
         }
 
-        addRibbon (line, false, lineHalfWidth (0.4f, viewHeightPixels, 0.8f), wallColour, aspect, vertices, indices);
+        for (int i = 1; i < tubeSteps; ++i)
+        {
+            const auto age = (float) i / (float) tubeSteps;
+            add (c, s, zAtAge (age), strength * (1.0f - 0.6f * age), 0.8f);
+        }
+
+        for (int i = capSteps; i >= 0; --i)
+        {
+            const auto t = 0.5f * pi * (float) i / (float) capSteps;
+            add (c * std::sin (t), s * std::sin (t), -halfLength - capDepth * std::cos (t), strength * 0.4f, 0.8f);
+        }
+
+        addRibbon (line, false, wallColour, aspect, vertices, indices);
     }
 
-    // Rings travelling with the sound, so the tunnel itself shows the motion.
-    constexpr int numRings = 9;
     constexpr int ringPoints = 96;
 
-    for (int k = 0; k < numRings; ++k)
+    const auto addRing = [&] (float radius, float z, float alpha)
     {
-        const auto depth = std::fmod ((float) k / (float) numRings + ringPhase, 1.0f);
-        const auto radius = radiusAtDepth (depth);
-        const auto alpha = 0.30f * depthFade (depth);
-
         line.clear();
 
         for (int i = 0; i < ringPoints; ++i)
         {
             const auto angle = 2.0f * pi * (float) i / (float) ringPoints;
-            line.push_back ({ radius * std::cos (angle), radius * std::sin (angle), alpha });
+            add (radius * std::cos (angle), radius * std::sin (angle), z, alpha, 0.8f);
         }
 
-        addRibbon (line, true, lineHalfWidth (radius, viewHeightPixels, 0.8f), wallColour, aspect, vertices, indices);
+        addRibbon (line, true, wallColour, aspect, vertices, indices);
+    };
+
+    // The two rims of the tube and one ring around each cap.
+    addRing (1.0f, halfLength, 0.30f);
+    addRing (1.0f, -halfLength, 0.14f);
+    addRing (invSqrt2, halfLength + capDepth * invSqrt2, 0.12f);
+    addRing (invSqrt2, -halfLength - capDepth * invSqrt2, 0.06f);
+
+    // Rings travelling with the sound, so the capsule itself shows the motion.
+    constexpr int numRings = 6;
+
+    for (int k = 0; k < numRings; ++k)
+    {
+        const auto age = std::fmod ((float) k / (float) numRings + ringPhase, 1.0f);
+        const auto fade = smoothstep (0.0f, 0.08f, age) * (1.0f - smoothstep (0.92f, 1.0f, age));
+        addRing (1.0f, zAtAge (age), 0.20f * (1.0f - 0.6f * age) * fade);
     }
 
-    // The sound itself, far slices first so near ones are drawn on top.
-    for (int age = count - 1; age >= 0; --age)
+    // The sound itself: the history from the back to the front, then the live shape.
+    const auto addSlice = [&] (const FlyingSlice& flying, float age, float thickness)
     {
-        const auto& flying = sliceAt (age);
-        const auto radius = radiusAtDepth (flying.depth);
-        const auto fade = depthFade (flying.depth) * (0.6f + 0.4f * flying.depth) * sliceOpacity (flying.mode);
+        const auto fade = ageFade (age) * sliceOpacity (flying.mode);
 
         if (fade <= 0.002f || flying.slice.points.size() < 2)
-            continue;
+            return;
 
+        const auto z = zAtAge (age);
         line.clear();
 
         for (const auto& point : flying.slice.points)
-            line.push_back ({ point.x * radius, point.y * radius, point.intensity * fade });
+            add (point.x, point.y, z, point.intensity * fade, thickness * sliceThickness (flying.mode));
 
-        addRibbon (line, flying.slice.closed, lineHalfWidth (radius, viewHeightPixels, sliceThickness (flying.mode)),
-                   sliceColour (flying.mode, flying.depth), aspect, vertices, indices);
-    }
+        addRibbon (line, flying.slice.closed, sliceColour (flying.mode, age), aspect, vertices, indices);
+    };
+
+    for (int i = 0; i < count; ++i)
+        addSlice (sliceAt (i), sliceAt (i).age, 1.0f);
+
+    addSlice (live, 0.0f, 1.6f);
 }
 
 } // namespace capsule

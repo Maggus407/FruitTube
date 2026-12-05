@@ -17,50 +17,76 @@ struct Vertex
     float edge; // -1 / +1 across the width of a line, used for soft edges
 };
 
-/** Holds the slices that are currently flying through the tunnel and turns them,
-    together with the tunnel itself, into a triangle mesh. Pure geometry, no GPU code. */
+/** Where the viewer stands: orbiting the middle of the capsule, always looking at it. */
+struct Camera
+{
+    static constexpr float minDistance = 3.6f; // stays outside the capsule, so nothing gets behind the viewer
+    static constexpr float maxDistance = 14.0f;
+    static constexpr float maxPitch = 1.45f;
+
+    float yaw = 0.6f;      // radians; positive turns the front end of the capsule to the right
+    float pitch = 0.28f;   // radians; positive looks down onto the capsule
+    float distance = 5.0f; // capsule radius = 1
+};
+
+/** A point of the 3D scene as it lands on screen. */
+struct ScreenPoint
+{
+    float x, y;  // view units: half the view height = 1, y up, not yet divided by the aspect ratio
+    float scale; // on-screen size of one world unit at that point; larger = nearer
+};
+
+/** Holds the shape of the sound right now plus its recent history and turns them,
+    together with the capsule around them, into a triangle mesh.
+
+    The capsule is a tube of radius 1 along the z axis. The newest shape sits at the
+    front end and follows the sound live; copies of it drift toward the back end as
+    history. Pure geometry, no GPU code. */
 class TunnelScene
 {
 public:
-    static constexpr int maxSlices = 40; // fewer, clearly separated contours read crisper than a dense stack
-    static constexpr float travelSeconds = 1.6f; // far end to camera at speed 1
+    static constexpr int maxSlices = 64;         // history shapes along the capsule
+    static constexpr float travelSeconds = 1.6f; // front end to back end at speed 1
 
     TunnelScene();
 
-    /** Moves everything toward the viewer. Returns true when a new slice is due;
-        the caller then fills the slice returned by pushSlice(). */
+    /** Moves the history toward the back. Returns true when a copy of the live slice
+        was added to the history. */
     bool advance (double seconds, float speed);
 
-    /** Adds a slice at the far end of the tunnel and returns it for filling. */
-    Slice& pushSlice (Mode mode);
+    /** The shape at the front end. Refill it every frame. */
+    Slice& liveSlice (Mode mode);
 
     void clear();
-    int getNumSlices() const { return count; }
+    int getNumSlices() const { return count; } // history only, without the live slice
 
     /** Builds the mesh. aspect = width / height, viewHeightPixels is used to keep
         distant lines at least about one pixel wide. */
-    void build (float aspect, float viewHeightPixels,
+    void build (const Camera& camera, float aspect, float viewHeightPixels,
                 std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
 
-    /** Screen radius (in units of half the view height) of the tunnel wall at
-        depth 0 (far end) .. 1 (camera). */
-    static float radiusAtDepth (float depth);
+    /** z position of a shape of the given age: 0 = live (front end) .. 1 = oldest (back end). */
+    static float zAtAge (float age);
+
+    static ScreenPoint project (float x, float y, float z, const Camera& camera);
 
 private:
     struct FlyingSlice
     {
         Slice slice;
         Mode mode = Mode::frequency;
-        float depth = 0.0f;
+        float age = 0.0f;
     };
 
-    const FlyingSlice& sliceAt (int age) const; // 0 = oldest
+    const FlyingSlice& sliceAt (int index) const; // 0 = oldest
 
     std::vector<FlyingSlice> ring;
-    int head = 0;  // index of the oldest slice
+    int head = 0; // index of the oldest slice
     int count = 0;
 
-    float sinceLastSlice = 1.0f; // depth travelled since the last spawn
+    FlyingSlice live;
+
+    float sinceLastSlice = 1.0f; // distance (in ages) travelled since the last history copy
     float ringPhase = 0.0f;
 };
 
