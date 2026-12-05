@@ -176,8 +176,8 @@ int main()
             }
         }
 
-        check (spawned > 400, "tunnel: slices keep spawning");
-        check (scene.getNumSlices() > 60 && scene.getNumSlices() <= TunnelScene::maxSlices, "tunnel: tunnel stays filled, never over capacity");
+        check (spawned > 200, "tunnel: slices keep spawning");
+        check (scene.getNumSlices() > TunnelScene::maxSlices * 2 / 3 && scene.getNumSlices() <= TunnelScene::maxSlices, "tunnel: tunnel stays filled, never over capacity");
 
         std::vector<Vertex> vertices;
         std::vector<std::uint32_t> indices;

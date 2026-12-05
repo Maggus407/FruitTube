@@ -52,7 +52,7 @@ Colour sliceColour (Mode mode, float depth)
 // would burn out to solid white.
 float sliceOpacity (Mode mode)
 {
-    return mode == Mode::phase ? 0.2f : 1.0f;
+    return mode == Mode::phase ? 0.4f : 1.0f;
 }
 
 float sliceThickness (Mode mode)
@@ -119,7 +119,7 @@ void addRibbon (const std::vector<LinePoint>& line, bool closed, float halfWidth
 float lineHalfWidth (float radius, float viewHeightPixels, float thickness)
 {
     const auto pixel = 2.0f / std::max (viewHeightPixels, 1.0f);
-    return std::clamp (thickness * (0.004f + 0.007f * radius), 0.9f * pixel, 0.035f);
+    return std::clamp (thickness * (0.0022f + 0.0032f * radius), 0.9f * pixel, 0.02f);
 }
 } // namespace
 
@@ -249,7 +249,7 @@ void TunnelScene::build (float aspect, float viewHeightPixels,
     {
         const auto& flying = sliceAt (age);
         const auto radius = radiusAtDepth (flying.depth);
-        const auto fade = depthFade (flying.depth) * (0.35f + 0.65f * flying.depth) * sliceOpacity (flying.mode);
+        const auto fade = depthFade (flying.depth) * (0.6f + 0.4f * flying.depth) * sliceOpacity (flying.mode);
 
         if (fade <= 0.002f || flying.slice.points.size() < 2)
             continue;

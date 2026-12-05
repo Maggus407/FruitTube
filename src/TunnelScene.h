@@ -22,7 +22,7 @@ struct Vertex
 class TunnelScene
 {
 public:
-    static constexpr int maxSlices = 90;
+    static constexpr int maxSlices = 40; // fewer, clearly separated contours read crisper than a dense stack
     static constexpr float travelSeconds = 1.6f; // far end to camera at speed 1
 
     TunnelScene();

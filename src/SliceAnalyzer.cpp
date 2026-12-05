@@ -177,7 +177,8 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
 
     const auto smooth = [] (float& state, float target)
     {
-        state = target > state ? target : state + 0.35f * (target - state);
+        // Rise quickly, fall slowly: steadies the outline without hiding transients.
+        state += (target > state ? 0.6f : 0.2f) * (target - state);
     };
 
     for (int b = 0; b < numBands; ++b)
@@ -186,6 +187,14 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
         smooth (levelL[i], toLevel (bandPower (powerL, b), bandTiltDb[i]));
         smooth (levelR[i], toLevel (bandPower (powerR, b), bandTiltDb[i]));
     }
+
+    // Neighbouring bands of noisy material jump around independently; blending each band
+    // with its neighbours turns the jagged outline into a clean curve.
+    const auto blurred = [] (const std::array<float, numBands>& level, int band)
+    {
+        const auto at = [&level] (int b) { return level[(size_t) std::clamp (b, 0, numBands - 1)]; };
+        return 0.1f * at (band - 2) + 0.2f * at (band - 1) + 0.4f * at (band) + 0.2f * at (band + 1) + 0.1f * at (band + 2);
+    };
 
     out.closed = true;
     out.points.resize ((size_t) numBands * 2);
@@ -200,8 +209,8 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
     // Up the right-hand side (right channel), then back down the left (left channel).
     for (int b = 0; b < numBands; ++b)
     {
-        out.points[(size_t) b] = place (b, levelR[(size_t) b], 1.0f);
-        out.points[(size_t) (2 * numBands - 1 - b)] = place (b, levelL[(size_t) b], -1.0f);
+        out.points[(size_t) b] = place (b, blurred (levelR, b), 1.0f);
+        out.points[(size_t) (2 * numBands - 1 - b)] = place (b, blurred (levelL, b), -1.0f);
     }
 }
 

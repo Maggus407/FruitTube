@@ -26,7 +26,9 @@ varying float vEdge;
 
 void main()
 {
-    float softness = 1.0 - vEdge * vEdge;
+    // Solid core with a narrow soft rim: sharp lines that are still antialiased.
+    float e = vEdge * vEdge;
+    float softness = 1.0 - e * e;
     gl_FragColor = vec4 (vColour.rgb, vColour.a * softness);
 }
 )";
