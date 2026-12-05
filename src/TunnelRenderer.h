@@ -34,7 +34,7 @@ private:
 
     int pullAudio();
     void updateGuides (bool frequencyMode, float sensitivityDb);
-    void updateReadout (bool frequencyMode, float gain);
+    void updateReadout (bool frequencyMode);
     void paintScales (juce::Graphics&);
     void paintReadout (juce::Graphics&);
     bool inFrequencyMode() const;

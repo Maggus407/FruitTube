@@ -168,13 +168,13 @@ int main()
             auto left = 0.0f, right = 0.0f;
 
             const auto loud = feed (analyzer, Mode::frequency, tones ({ { 1000.0f, 1.0f } }), 0.8);
-            levelsReadTrue = levelsReadTrue && analyzer.readout (y, 1.0f, hz, left, right)
+            levelsReadTrue = levelsReadTrue && analyzer.readout (y, hz, left, right)
                           && std::abs (hz - 1000.0) < 1.0 && std::abs (left) < 2.0f && std::abs (right) < 2.0f;
 
             // Sensitivity changes the picture but not the level that is read off it.
             analyzer.reset();
             feed (analyzer, Mode::frequency, tones ({ { 1000.0f, 0.1f } }), 0.8, 4.0f);
-            levelsReadTrue = levelsReadTrue && analyzer.readout (y, 4.0f, hz, left, right)
+            levelsReadTrue = levelsReadTrue && analyzer.readout (y, hz, left, right)
                           && std::abs (left + 20.0f) < 2.0f && std::abs (right + 20.0f) < 2.0f;
 
             pointsFollowDetail = pointsFollowDetail && analyzer.getFftSize() == size
@@ -184,6 +184,36 @@ int main()
 
         check (pointsFollowDetail, "detail: every FFT size from 1024 to 16384 is accepted and sets the number of bands");
         check (levelsReadTrue, "readout: a full-scale 1 kHz tone reads 0 dB and one at a tenth reads -20 dB, at every detail");
+
+        // The readout is the measured level, whatever the picture does with it.
+        const auto readAt = [] (float hz, float amplitude, float sensitivityDb)
+        {
+            SliceAnalyzer analyzer;
+            analyzer.setSampleRate (sampleRate);
+            feed (analyzer, Mode::frequency, tones ({ { hz, amplitude } }), 2.0, std::pow (10.0f, sensitivityDb / 20.0f));
+
+            auto readHz = 0.0;
+            auto left = 0.0f, right = 0.0f;
+            analyzer.readout (analyzer.getScale().yForFrequency (hz), readHz, left, right);
+            return left;
+        };
+
+        // At +24 dB a full-scale tone is drawn far past the rim.
+        const auto unclipped = readAt (1000.0f, 1.0f, 0.0f);
+        check (std::abs (readAt (1000.0f, 1.0f, 24.0f) - unclipped) < 0.1f && std::abs (readAt (1000.0f, 1.0f, -12.0f) - unclipped) < 0.1f,
+               "readout: a tone drawn past the rim reads the same at every sensitivity");
+
+        // The tilt alone pushes loud treble past the rim, even at 0 dB sensitivity.
+        auto tiltedReadsTrue = true;
+        for (const auto hz : { 60.0f, 8000.0f })
+            for (const auto sensitivityDb : { 0.0f, 24.0f })
+                tiltedReadsTrue = tiltedReadsTrue && std::abs (readAt (hz, 1.0f, sensitivityDb)) < 1.5f;
+
+        check (tiltedReadsTrue, "readout: full-scale bass and treble read 0 dB, at 0 and +24 dB sensitivity");
+
+        // At -12 dB sensitivity a tone at -60 dB is below the quietest level that is drawn.
+        check (std::abs (readAt (1000.0f, 0.001f, -12.0f) + 60.0f) < 1.5f, "readout: a tone too quiet to be drawn still reads its level");
+        check (std::isinf (readAt (1000.0f, 0.0f, 0.0f)), "readout: silence reads -infinity");
 
         const auto pair = tones ({ { 1000.0f, 0.25f }, { 1060.0f, 0.25f } });
         check (countBulges (run (Mode::frequency, pair, 1.0f, 1024)) == 1, "detail: at 1024, tones 60 Hz apart melt into one bulge");
@@ -264,7 +294,7 @@ int main()
 
             auto hz = 0.0;
             auto left = 0.0f, right = 0.0f;
-            analyzer.readout (analyzer.getScale().yForFrequency (1000.0), 1.0f, hz, left, right);
+            analyzer.readout (analyzer.getScale().yForFrequency (1000.0), hz, left, right);
             plainDb = octaves > 0.0f ? plainDb : left;
             sameReadout = sameReadout && std::abs (left - plainDb) < 1.0e-4f;
         }

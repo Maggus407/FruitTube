@@ -347,7 +347,7 @@ void TunnelRenderer::updateGuides (bool frequencyMode, float sensitivityDb)
     }
 }
 
-void TunnelRenderer::updateReadout (bool frequencyMode, float gain)
+void TunnelRenderer::updateReadout (bool frequencyMode)
 {
     auto valid = false;
 
@@ -364,7 +364,7 @@ void TunnelRenderer::updateReadout (bool frequencyMode, float gain)
         // Only inside the front circle; next to the capsule there is nothing to read.
         if (capsule::TunnelScene::unproject (screenX, screenY, capsule::TunnelScene::zAtAge (0.0f), getCamera(), x, y)
             && x * x + y * y <= 1.0f
-            && analyzer.readout (y, gain, hz, left, right))
+            && analyzer.readout (y, hz, left, right))
         {
             readoutHz = (float) hz;
             readoutLeftDb = left;
@@ -514,7 +514,7 @@ void TunnelRenderer::renderOpenGL()
         scene.historySlice().points.clear();
     }
 
-    updateReadout (frequencyMode, gain);
+    updateReadout (frequencyMode);
     updateGuides (frequencyMode, sensitivityDb);
 
     scene.build (getCamera(), (float) width / (float) height, (float) height, vertices, indices);

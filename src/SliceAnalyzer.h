@@ -110,10 +110,14 @@ public:
         more, for the copies that travel down the capsule. */
     void historyOutline (Slice& out);
 
-    /** Frequency mode: what is being drawn at height y. Returns false outside the picture.
-        The levels are in dBFS (a full-scale sine reads 0), without sensitivity and tilt;
-        a band too quiet to be drawn reads -infinity. */
-    bool readout (float y, float gain, double& hz, float& dbLeft, float& dbRight) const;
+    static constexpr float measurementFloorDb = -120.0f; // what silence measures as
+    static constexpr float readoutFloorDb = -90.0f;      // quieter than this reads as -infinity
+
+    /** Frequency mode: the measured level at height y. Returns false outside the picture.
+        The levels are in dBFS (a full-scale sine reads 0). They are kept apart from the
+        picture, so sensitivity, tilt and the edges of the drawing do not change them;
+        a band below readoutFloorDb reads -infinity. */
+    bool readout (float y, double& hz, float& dbLeft, float& dbRight) const;
 
     const FrequencyScale& getScale() const { return scale; }
 
@@ -143,7 +147,8 @@ private:
 
     // One entry per band; only the first numBands are in use.
     std::vector<float> bandLo, bandHi, bandHz, bandY;
-    std::vector<float> levelL, levelR;
+    std::vector<float> levelL, levelR; // as drawn: 0..1, with sensitivity and tilt
+    std::vector<float> dbL, dbR;       // as measured: dBFS, for the readout
     std::vector<float> peakL, peakR, peakHeldL, peakHeldR;
     std::vector<float> drawnL, drawnR; // scratch: the levels after smoothing
     std::vector<double> runningPower;  // scratch for smoothed()

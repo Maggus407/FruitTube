@@ -104,7 +104,7 @@ SliceAnalyzer::SliceAnalyzer()
         twiddles[k] = { (float) std::cos (angle), (float) std::sin (angle) };
     }
 
-    for (auto* perBand : { &bandLo, &bandHi, &bandHz, &bandY, &levelL, &levelR, &peakL, &peakR, &peakHeldL, &peakHeldR, &drawnL, &drawnR })
+    for (auto* perBand : { &bandLo, &bandHi, &bandHz, &bandY, &levelL, &levelR, &dbL, &dbR, &peakL, &peakR, &peakHeldL, &peakHeldR, &drawnL, &drawnR })
         perBand->assign ((size_t) maxBands, 0.0f);
 
     runningPower.assign ((size_t) maxBands + 1, 0.0);
@@ -143,6 +143,9 @@ void SliceAnalyzer::reset()
 {
     for (auto* state : { &levelL, &levelR, &peakL, &peakR, &peakHeldL, &peakHeldR })
         std::fill (state->begin(), state->end(), 0.0f);
+
+    for (auto* measured : { &dbL, &dbR })
+        std::fill (measured->begin(), measured->end(), measurementFloorDb);
 
     spikeLevel.fill (0.0f);
 }
@@ -284,9 +287,15 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
     const auto fall = 1.0f - std::pow (1.0f - 0.2f, steps);
     const auto peakFall = peakFallPerSecond * (float) seconds;
 
-    const auto follow = [&] (float power, float hz, float& level, float& peak, float& held)
+    const auto follow = [&] (float power, float hz, float& level, float& measuredDb, float& peak, float& held)
     {
-        const auto target = FrequencyScale::levelFor (10.0f * std::log10 (power + 1.0e-12f), sensitivityDb, hz);
+        const auto db = 10.0f * std::log10 (power + 1.0e-12f);
+
+        // The readout follows the sound the same way as the picture, but on the measured
+        // level, which sensitivity, tilt and the edges of the drawing do not touch.
+        measuredDb += (db > measuredDb ? rise : fall) * (db - measuredDb);
+
+        const auto target = FrequencyScale::levelFor (db, sensitivityDb, hz);
         level += (target > level ? rise : fall) * (target - level);
 
         if (level >= peak)
@@ -303,8 +312,8 @@ void SliceAnalyzer::analyzeFrequency (const float* left, const float* right, flo
     for (int b = 0; b < numBands; ++b)
     {
         const auto i = (size_t) b;
-        follow (bandPower (powerL, b), bandHz[i], levelL[i], peakL[i], peakHeldL[i]);
-        follow (bandPower (powerR, b), bandHz[i], levelR[i], peakR[i], peakHeldR[i]);
+        follow (bandPower (powerL, b), bandHz[i], levelL[i], dbL[i], peakL[i], peakHeldL[i]);
+        follow (bandPower (powerR, b), bandHz[i], levelR[i], dbR[i], peakR[i], peakHeldR[i]);
     }
 
     outline (levelR, levelL, smoothingOctaves, numBands, out);
@@ -377,24 +386,22 @@ void SliceAnalyzer::historyOutline (Slice& out)
     out.filled = true;
 }
 
-bool SliceAnalyzer::readout (float y, float gain, double& hz, float& dbLeft, float& dbRight) const
+bool SliceAnalyzer::readout (float y, double& hz, float& dbLeft, float& dbRight) const
 {
     if (y < FrequencyScale::bottomY || y > FrequencyScale::topY)
         return false;
 
     const auto position = (y - FrequencyScale::bottomY) / (FrequencyScale::topY - FrequencyScale::bottomY);
     const auto band = (size_t) std::clamp ((int) (position * (float) numBands), 0, numBands - 1);
-    const auto sensitivityDb = 20.0f * std::log10 (std::max (gain, 1.0e-6f));
 
-    const auto toDb = [&] (float level)
+    const auto audible = [] (float db)
     {
-        return level > 0.0f ? FrequencyScale::dbFor (level, sensitivityDb, bandHz[band])
-                            : -std::numeric_limits<float>::infinity();
+        return db >= readoutFloorDb ? db : -std::numeric_limits<float>::infinity();
     };
 
     hz = scale.frequencyForY (y);
-    dbLeft = toDb (levelL[band]);
-    dbRight = toDb (levelR[band]);
+    dbLeft = audible (dbL[band]);
+    dbRight = audible (dbR[band]);
     return true;
 }
 
