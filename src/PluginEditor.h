@@ -5,7 +5,7 @@
 
 /** Plugin window: the 3D view on top, then one line saying how to read the active mode,
     then mode buttons, the detail and smoothing choices (in the Mono view: the Freeze
-    button instead) and two sliders. */
+    and Clear buttons instead) and two sliders. */
 class CapsuleScopeEditor final : public juce::AudioProcessorEditor
 {
 public:
@@ -21,7 +21,7 @@ private:
     TunnelRenderer tunnel;
 
     std::array<juce::TextButton, 4> modeButtons;
-    juce::TextButton freezeButton { "Freeze" };
+    juce::TextButton freezeButton { "Freeze" }, clearButton { "Clear" };
     juce::Slider speedSlider, sensitivitySlider;
     juce::ComboBox detailBox, smoothingBox;
     juce::Label speedLabel, sensitivityLabel, detailLabel, smoothingLabel;

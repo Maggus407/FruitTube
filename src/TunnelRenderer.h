@@ -25,17 +25,21 @@ public:
 
     void paint (juce::Graphics&) override;
 
-    /** Mono view: stops taking in new sound, so the picture stands still and can be read.
-        Unfreezing starts a new capture. Call on the message thread. */
+    /** Mono view: the picture stops following the sound and stands still, so it can be
+        read and moved to any time; the recording goes on. Call on the message thread. */
     void setFrozen (bool shouldBeFrozen);
     bool isFrozen() const { return frozen.load(); }
     std::function<void()> onFrozenChanged; // also called when a click in the picture froze it
+
+    /** Mono view: throws the recording away and starts a new one. Call on the message thread. */
+    void clearRecording();
 
     static constexpr int monoModeIndex = 3; // value of the "mode" parameter for the Mono view
 
     // Capsule: drag turns it, the wheel moves closer or away, a double click resets the view.
     // Mono view: a click freezes the picture and picks a point, dragging moves the point,
-    // a double click lets the picture run again.
+    // the wheel shows more or less time, a click or drag in the strip at the bottom moves
+    // through the recording, a double click lets the picture run again.
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -49,7 +53,25 @@ private:
     void openGLContextClosing() override;
     void timerCallback() override;
 
-    int pullAudio (bool afterSilence);
+    int pullAudio();
+
+    // Which stretch of the recording the Mono view shows, in moments (see MonoLossCapture).
+    struct MonoView
+    {
+        double end = 0.0;  // index at the right edge
+        double span = 1.0; // moments across
+        double first = 0.0, recordedEnd = 0.0; // what the recording holds
+        double secondsPerMoment = 1.0;
+
+        double recordedSeconds() const { return (recordedEnd - first) * secondsPerMoment; }
+    };
+
+    enum class MonoDrag { none, pick, overview };
+
+    MonoView monoView() const;
+    void setViewEnd (double newEnd);
+    void scrollMonoTo (float x);
+    juce::Rectangle<float> monoOverviewArea() const;
     void buildMonoView (int width, int height, float sensitivityDb);
     void updateMonoReadout();
     void paintMonoView (juce::Graphics&);
@@ -89,19 +111,31 @@ private:
     std::atomic<bool> readoutValid { false };
     std::atomic<float> readoutHz { 0.0f }, readoutLeftDb { 0.0f }, readoutRightDb { 0.0f }, readoutY { 0.0f };
 
-    // Mono view. The picked point is given as a position in the picture: u = 0 (oldest) .. 1 (newest),
-    // v = 0 (lowest frequency) .. 1 (highest). Written on the message thread.
-    std::atomic<bool> frozen { false }, restartCapture { false };
+    // Mono view, written on the message thread. While frozen, viewEnd is the moment at the
+    // right edge of the picture. The picked point is a moment (which may be between two)
+    // and a height v = 0 (lowest frequency) .. 1 (highest).
+    std::atomic<bool> frozen { false }, restartRecording { false };
+    std::atomic<double> viewEnd { 0.0 };
+    std::atomic<float> viewSeconds { 5.0f }; // time across the picture
     std::atomic<bool> picked { false };
-    std::atomic<float> pickedU { 0.0f }, pickedV { 0.0f };
+    std::atomic<double> pickedIndex { 0.0 };
+    std::atomic<float> pickedV { 0.0f };
+    MonoDrag monoDrag = MonoDrag::none;
+
+    // What the recording holds, for the message thread (written on the OpenGL thread).
+    std::atomic<double> recordedFirst { 0.0 }, recordedEnd { 0.0 }, momentSeconds { 1024.0 / 48000.0 };
 
     // What the capture holds at the picked point, or under the mouse (OpenGL thread).
     std::atomic<bool> monoMarkerShown { false }, monoReadoutValid { false }, monoSignificant { false };
     std::atomic<float> monoMarkerU { 0.0f }, monoMarkerV { 0.0f };
-    std::atomic<float> monoSecondsAgo { 0.0f }, monoHz { 0.0f }, monoLeftDb { 0.0f }, monoRightDb { 0.0f }, monoLossDb { 0.0f };
+    std::atomic<int> monoBar { 0 }; // 0 = the host did not say where in the song this was
+    std::atomic<float> monoBeat { 0.0f };
+    std::atomic<double> monoAtSeconds { 0.0 }; // time in the recording
+    std::atomic<float> monoHz { 0.0f }, monoLeftDb { 0.0f }, monoRightDb { 0.0f }, monoLossDb { 0.0f };
 
     // What the scales were last painted for; a change means they have to be painted again.
     int paintedMode = -1;
+    int paintedRecordedSeconds = -1;
     float paintedSensitivityDb = 0.0f;
     double paintedSampleRate = 0.0;
 
@@ -112,7 +146,7 @@ private:
     bool drewMonoView = false;
     std::vector<capsule::Vertex> vertices;
     std::vector<std::uint32_t> indices;
-    std::vector<float> windowLeft, windowRight, incomingLeft, incomingRight;
+    std::vector<float> windowLeft, windowRight, incomingLeft, incomingRight, incomingBar, incomingBeat;
     double lastFrameTime = 0.0;
     double secondsWithoutAudio = 0.0;
 

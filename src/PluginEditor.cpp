@@ -14,8 +14,8 @@ juce::String modeText (int mode)
         case 0:  return juce::String::fromUTF8 ("Frequency: Bass unten, H\xc3\xb6hen oben. Breite rechts = rechter Kanal, links = linker Kanal. Maus zeigt Hz und dB.");
         case 1:  return juce::String::fromUTF8 ("Phase: Stereobild. Senkrechte Linie = Mono, je breiter desto mehr Stereo, waagerecht = gegenphasig.");
         case 2:  return juce::String::fromUTF8 ("Spikes: Pegel je Richtung. Zacken nach oben/unten = Mono, zur Seite = Stereo.");
-        default: return juce::String::fromUTF8 ("Mono: die letzten 5 s, Bass unten. Rot = fehlt in Mono: Summe (L+R)/2 gegen Mittel aus L und R, 3 dB sind normal. "
-                                                "Klick friert ein und misst, Doppelklick l\xc3\xa4uft weiter.");
+        default: return juce::String::fromUTF8 ("Mono: nimmt alles auf, Bass unten. Rot = fehlt in Mono: Summe (L+R)/2 gegen Mittel aus L und R, 3 dB sind normal. "
+                                                "Klick h\xc3\xa4lt an und misst, Mausrad zoomt, die Leiste unten springt durch die Aufnahme.");
     }
 }
 const juce::Colour barColour { 0xff0d0f1a };
@@ -111,11 +111,17 @@ CapsuleScopeEditor::CapsuleScopeEditor (CapsuleScopeProcessor& p)
     freezeButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffb829));
     freezeButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white.withAlpha (0.85f));
     freezeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-    freezeButton.setTooltip (juce::String::fromUTF8 ("H\xc3\xa4lt das Bild an, damit du eine Stelle anklicken und ablesen kannst. "
-                                                     "Nochmal dr\xc3\xbc" "cken: neue Aufnahme l\xc3\xa4uft los."));
+    freezeButton.setTooltip (juce::String::fromUTF8 ("H\xc3\xa4lt das Bild an, damit du eine Stelle anklicken und ablesen kannst. Die Aufnahme l\xc3\xa4uft weiter. "
+                                                     "Nochmal dr\xc3\xbc" "cken: zur\xc3\xbc" "ck zum Live-Bild."));
     freezeButton.onClick = [this] { tunnel.setFrozen (freezeButton.getToggleState()); };
     tunnel.onFrozenChanged = [this] { freezeButton.setToggleState (tunnel.isFrozen(), juce::dontSendNotification); };
     addChildComponent (freezeButton);
+
+    clearButton.setColour (juce::TextButton::buttonColourId, barColour.brighter (0.12f));
+    clearButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white.withAlpha (0.85f));
+    clearButton.setTooltip (juce::String::fromUTF8 ("L\xc3\xb6scht die Aufnahme und f\xc3\xa4ngt eine neue an."));
+    clearButton.onClick = [this] { tunnel.clearRecording(); };
+    addChildComponent (clearButton);
 
     modeDescription.setJustificationType (juce::Justification::centred);
     modeDescription.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.8f));
@@ -144,6 +150,7 @@ void CapsuleScopeEditor::showMode (int index)
         component->setVisible (! monoMode);
 
     freezeButton.setVisible (monoMode);
+    clearButton.setVisible (monoMode);
 }
 
 void CapsuleScopeEditor::paint (juce::Graphics& g)
@@ -166,6 +173,7 @@ void CapsuleScopeEditor::resized()
 
     bar.removeFromLeft (14);
     freezeButton.setBounds (bar.withWidth (120));
+    clearButton.setBounds (bar.withTrimmedLeft (128).withWidth (80));
     detailLabel.setBounds (bar.removeFromLeft (40));
     detailBox.setBounds (bar.removeFromLeft (76));
 

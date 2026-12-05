@@ -69,9 +69,31 @@ juce::String levelText (float db)
     return std::isfinite (db) ? juce::String (db, 1) + " dB" : juce::String ("--");
 }
 
-// Mono view: room around the picture for the scales (pixels).
-constexpr float monoMarginLeft = 46.0f, monoMarginRight = 14.0f, monoMarginTop = 44.0f, monoMarginBottom = 26.0f;
-constexpr auto monoSeconds = (float) capsule::MonoLossCapture::captureSeconds;
+// Mono view: room around the picture for the scales and the overview strip (pixels).
+constexpr float monoMarginLeft = 46.0f, monoMarginRight = 14.0f, monoMarginTop = 44.0f, monoMarginBottom = 50.0f;
+constexpr float monoOverviewHeight = 12.0f, monoOverviewFromBottom = 8.0f;
+constexpr float monoMinSeconds = 1.0f, monoMaxSeconds = 600.0f; // how much time the picture can show across
+
+// Distance between the time marks, so that there are at most eight of them.
+float monoTimeStep (float secondsAcross)
+{
+    for (const auto step : { 1.0f, 2.0f, 5.0f, 10.0f, 15.0f, 30.0f, 60.0f })
+        if (secondsAcross / step <= 8.0f)
+            return step;
+
+    return 120.0f;
+}
+
+// Time in the recording as minutes:seconds.
+juce::String monoTimeText (double seconds, int decimals)
+{
+    seconds = juce::jmax (0.0, seconds);
+    const auto minutes = (int) (seconds / 60.0);
+    const auto rest = seconds - 60.0 * minutes;
+    const auto text = decimals > 0 ? juce::String (rest, decimals) : juce::String ((int) rest);
+
+    return juce::String (minutes) + (rest < 10.0 ? ":0" : ":") + text;
+}
 
 // Where a frequency sits between the bottom (0) and the top (1) of the Mono view.
 float monoPositionForFrequency (const capsule::FrequencyScale& scale, double hz)
@@ -94,6 +116,8 @@ TunnelRenderer::TunnelRenderer (CapsuleScopeProcessor& p)
     windowRight.assign (windowSize, 0.0f);
     incomingLeft.assign (4096, 0.0f);
     incomingRight.assign (4096, 0.0f);
+    incomingBar.assign (4096, 0.0f);
+    incomingBeat.assign (4096, 0.0f);
 
     // Room for the whole history at the highest detail, so drawing never has to allocate.
     vertices.reserve (1 << 18);
@@ -139,26 +163,53 @@ void TunnelRenderer::timerCallback()
                             || ((frequencyMode || monoMode) && ! juce::exactlyEqual (processor.getDisplaySampleRate(), paintedSampleRate));
 
     // The readouts follow the sound, so they are painted again all the time while they are shown.
-    if (scalesChanged || (frequencyMode && hovering.load()) || (monoMode && (hovering.load() || picked.load())))
+    if (scalesChanged
+        || (frequencyMode && hovering.load())
+        || (monoMode && (hovering.load() || picked.load() || (int) monoView().recordedSeconds() != paintedRecordedSeconds)))
         repaint();
+}
+
+TunnelRenderer::MonoView TunnelRenderer::monoView() const
+{
+    MonoView view;
+    view.secondsPerMoment = momentSeconds.load();
+    view.first = recordedFirst.load();
+    view.recordedEnd = recordedEnd.load();
+    view.span = (double) viewSeconds.load() / view.secondsPerMoment;
+    view.end = frozen.load() ? juce::jlimit (view.first, view.recordedEnd, viewEnd.load()) : view.recordedEnd;
+    return view;
 }
 
 void TunnelRenderer::setFrozen (bool shouldBeFrozen)
 {
-    if (frozen.exchange (shouldBeFrozen) == shouldBeFrozen)
+    if (frozen.load() == shouldBeFrozen)
         return;
 
-    if (! shouldBeFrozen)
-    {
-        // What comes next does not follow on from the frozen picture, so the capture starts again.
+    if (shouldBeFrozen)
+        viewEnd = recordedEnd.load(); // the picture stops where it is
+    else
         picked = false;
-        restartCapture = true;
-    }
 
+    frozen = shouldBeFrozen;
     repaint();
 
     if (onFrozenChanged != nullptr)
         onFrozenChanged();
+}
+
+void TunnelRenderer::clearRecording()
+{
+    restartRecording = true;
+    picked = false;
+    setFrozen (false);
+    repaint();
+}
+
+void TunnelRenderer::setViewEnd (double newEnd)
+{
+    const auto view = monoView();
+    viewEnd = juce::jlimit (juce::jmin (view.first + view.span, view.recordedEnd), view.recordedEnd, newEnd);
+    repaint();
 }
 
 juce::Rectangle<float> TunnelRenderer::monoPlotArea() const
@@ -168,6 +219,13 @@ juce::Rectangle<float> TunnelRenderer::monoPlotArea() const
                            .withTrimmedTop (monoMarginTop).withTrimmedBottom (monoMarginBottom);
 }
 
+juce::Rectangle<float> TunnelRenderer::monoOverviewArea() const
+{
+    return getLocalBounds().toFloat()
+                           .withTrimmedLeft (monoMarginLeft).withTrimmedRight (monoMarginRight)
+                           .withTrimmedBottom (monoOverviewFromBottom).removeFromBottom (monoOverviewHeight);
+}
+
 void TunnelRenderer::pickMonoPoint (juce::Point<float> position)
 {
     const auto area = monoPlotArea();
@@ -175,10 +233,26 @@ void TunnelRenderer::pickMonoPoint (juce::Point<float> position)
     if (area.isEmpty())
         return;
 
-    pickedU = juce::jlimit (0.0f, 1.0f, (position.x - area.getX()) / area.getWidth());
+    const auto view = monoView();
+    const auto u = juce::jlimit (0.0f, 1.0f, (position.x - area.getX()) / area.getWidth());
+
+    pickedIndex = view.end - (1.0 - (double) u) * view.span;
     pickedV = juce::jlimit (0.0f, 1.0f, (area.getBottom() - position.y) / area.getHeight());
     picked = true;
     repaint();
+}
+
+void TunnelRenderer::scrollMonoTo (float x)
+{
+    const auto area = monoOverviewArea();
+
+    if (area.isEmpty())
+        return;
+
+    // The spot that was clicked in the overview goes to the middle of the picture.
+    const auto view = monoView();
+    const auto position = (double) juce::jlimit (0.0f, 1.0f, (x - area.getX()) / area.getWidth());
+    setViewEnd (view.first + position * (view.recordedEnd - view.first) + 0.5 * view.span);
 }
 
 void TunnelRenderer::mouseMove (const juce::MouseEvent& event)
@@ -215,11 +289,18 @@ void TunnelRenderer::mouseDown (const juce::MouseEvent& event)
 {
     if (currentMode() == monoModeIndex)
     {
-        if (monoPlotArea().contains (event.position))
-        {
+        // The overview is a thin strip, so a click a little above or below it counts too.
+        monoDrag = monoPlotArea().contains (event.position) ? MonoDrag::pick
+                 : monoOverviewArea().expanded (0.0f, 6.0f).contains (event.position) ? MonoDrag::overview
+                 : MonoDrag::none;
+
+        if (monoDrag != MonoDrag::none)
             setFrozen (true);
+
+        if (monoDrag == MonoDrag::pick)
             pickMonoPoint (event.position);
-        }
+        else if (monoDrag == MonoDrag::overview)
+            scrollMonoTo (event.position.x);
 
         return;
     }
@@ -235,8 +316,10 @@ void TunnelRenderer::mouseDrag (const juce::MouseEvent& event)
 
     if (currentMode() == monoModeIndex)
     {
-        if (picked.load())
+        if (monoDrag == MonoDrag::pick)
             pickMonoPoint (event.position);
+        else if (monoDrag == MonoDrag::overview)
+            scrollMonoTo (event.position.x);
 
         return;
     }
@@ -255,10 +338,31 @@ void TunnelRenderer::mouseDoubleClick (const juce::MouseEvent&)
         setCamera ({});
 }
 
-void TunnelRenderer::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+void TunnelRenderer::mouseWheelMove (const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
 {
     if (currentMode() == monoModeIndex)
+    {
+        const auto area = monoPlotArea();
+
+        if (area.isEmpty())
+            return;
+
+        // Up and down: more or less time across the picture. The moment under the mouse stays
+        // where it is; while the picture runs, that is always the newest one at the right.
+        const auto view = monoView();
+        const auto fromRight = 1.0 - (double) juce::jlimit (0.0f, 1.0f, (event.position.x - area.getX()) / area.getWidth());
+        const auto seconds = juce::jlimit (monoMinSeconds, monoMaxSeconds, viewSeconds.load() * std::exp (-wheel.deltaY));
+        const auto span = (double) seconds / view.secondsPerMoment;
+
+        viewSeconds = seconds;
+
+        // Sideways: earlier or later, once the picture stands still.
+        if (frozen.load())
+            setViewEnd (view.end - fromRight * view.span + fromRight * span - 0.5 * (double) wheel.deltaX * span);
+
+        repaint();
         return;
+    }
 
     auto camera = getCamera();
     camera.distance *= std::exp (-wheel.deltaY);
@@ -392,8 +496,11 @@ void TunnelRenderer::paintReadout (juce::Graphics& g)
 void TunnelRenderer::paintMonoView (juce::Graphics& g)
 {
     const auto area = monoPlotArea();
+    const auto view = monoView();
+    const auto isFrozen = frozen.load();
 
     paintedSampleRate = processor.getDisplaySampleRate();
+    paintedRecordedSeconds = (int) view.recordedSeconds();
     const capsule::FrequencyScale scale (paintedSampleRate);
 
     g.setColour (juce::Colours::white.withAlpha (0.6f));
@@ -412,18 +519,37 @@ void TunnelRenderer::paintMonoView (juce::Graphics& g)
         g.drawText (text, juce::Rectangle<float> (0.0f, y - 7.0f, monoMarginLeft - 6.0f, 14.0f), juce::Justification::centredRight);
     }
 
-    // Seconds along the bottom: how long before the newest moment.
-    for (int second = 0; second <= juce::roundToInt (monoSeconds); ++second)
+    // Time along the bottom. While the picture runs: how long ago. Once it stands still:
+    // the time in the recording, which the spot keeps however long the recording goes on.
+    const auto seconds = viewSeconds.load();
+    const auto step = monoTimeStep (seconds);
+    const auto timeLabel = [&] (float secondsFromRight, const juce::String& text)
     {
-        const auto x = area.getRight() - area.getWidth() * (float) second / monoSeconds;
-        const auto text = second == 0 ? juce::String ("0 s") : "-" + juce::String (second) + " s";
-        const auto box = juce::Rectangle<float> (40.0f, 14.0f).withCentre ({ x, area.getBottom() + 12.0f });
-        g.drawText (text, box.withX (juce::jmin (box.getX(), (float) getWidth() - 42.0f)), juce::Justification::centred);
+        const auto x = area.getRight() - area.getWidth() * secondsFromRight / seconds;
+        const auto box = juce::Rectangle<float> (44.0f, 14.0f).withCentre ({ x, area.getBottom() + 12.0f });
+        g.drawText (text, box.withX (juce::jmin (box.getX(), (float) getWidth() - 46.0f)), juce::Justification::centred);
+    };
+
+    if (isFrozen)
+    {
+        const auto endSeconds = view.end * view.secondsPerMoment;
+
+        for (auto time = std::floor (endSeconds / step) * step; time >= endSeconds - seconds && time >= 0.0; time -= step)
+            timeLabel ((float) (endSeconds - time), monoTimeText (time, 0));
+    }
+    else
+    {
+        for (auto ago = 0.0f; ago <= seconds; ago += step)
+            timeLabel (ago, juce::exactlyEqual (ago, 0.0f) ? juce::String ("0 s") : "-" + juce::String (juce::roundToInt (ago)) + " s");
     }
 
-    if (frozen.load())
+    // Top right: how much has been recorded, and whether the picture stands still.
+    const juce::Rectangle<float> badge ((float) getWidth() - monoMarginRight - 70.0f, 10.0f, 70.0f, 24.0f);
+    g.setFont (juce::FontOptions (12.0f));
+    g.drawText ("Rec " + monoTimeText (view.recordedSeconds(), 0), badge.translated (-80.0f, 0.0f), juce::Justification::centredRight);
+
+    if (isFrozen)
     {
-        const juce::Rectangle<float> badge ((float) getWidth() - monoMarginRight - 70.0f, 10.0f, 70.0f, 24.0f);
         g.setColour (juce::Colour (0xffffb829).withAlpha (0.9f));
         g.fillRoundedRectangle (badge, 4.0f);
         g.setColour (juce::Colours::black);
@@ -449,13 +575,30 @@ void TunnelRenderer::paintMonoView (juce::Graphics& g)
                         : loss < 0.05f ? juce::String ("0.0 dB")
                         : "-" + juce::String (loss, 1) + " dB";
 
-    const auto text = "-" + juce::String (monoSecondsAgo.load(), 2) + " s"
+    // Where in the song it was, so the spot can be found again in the host.
+    const auto bar = monoBar.load();
+    const auto place = bar > 0 ? "     Bar " + juce::String (bar) + "  Beat " + juce::String (monoBeat.load(), 1) : juce::String();
+
+    // In a word, which of the different problems this is: a sound that sits to one side
+    // reads very differently from one that goes missing in mono, though both lose level.
+    const auto lean = left - right;
+    const auto loud = monoSignificant.load();
+    const auto verdict = silent ? juce::String()
+                       : loud && loss >= 15.0f ? juce::String ("cancels in mono")
+                       : loud && loss >= capsule::MonoLossCapture::ordinaryLossDb + 3.0f ? juce::String ("weaker in mono")
+                       : std::abs (lean) >= 20.0f ? juce::String (lean > 0.0f ? "left only" : "right only")
+                       : std::abs (lean) >= 3.0f ? juce::String (lean > 0.0f ? "leans left" : "leans right")
+                       : loss < 1.0f ? juce::String ("centred")
+                       : juce::String ("wide");
+
+    const auto text = monoTimeText (monoAtSeconds.load(), 2) + place
                     + "     " + frequencyText (monoHz.load())
                     + "     L  " + level (left)
                     + "     R  " + level (right)
-                    + "     in Mono  " + lossText;
+                    + "     in Mono  " + lossText
+                    + (verdict.isEmpty() ? juce::String() : "     " + verdict);
 
-    const juce::Rectangle<float> box (10.0f, 10.0f, 440.0f, 24.0f);
+    const juce::Rectangle<float> box (10.0f, 10.0f, (bar > 0 ? 570.0f : 440.0f) + (verdict.isEmpty() ? 0.0f : 120.0f), 24.0f);
     g.setColour (juce::Colours::black.withAlpha (0.55f));
     g.fillRoundedRectangle (box, 4.0f);
 
@@ -468,12 +611,14 @@ void TunnelRenderer::paintMonoView (juce::Graphics& g)
 
 void TunnelRenderer::updateMonoReadout()
 {
-    auto u = 0.0f, v = 0.0f;
+    const auto view = monoView();
+    auto index = 0.0;
+    auto v = 0.0f;
     auto shown = false;
 
     if (picked.load())
     {
-        u = pickedU.load();
+        index = pickedIndex.load();
         v = pickedV.load();
         shown = true;
     }
@@ -484,7 +629,7 @@ void TunnelRenderer::updateMonoReadout()
 
         if (area.contains (position))
         {
-            u = (position.x - area.getX()) / area.getWidth();
+            index = view.end - (double) (area.getRight() - position.x) / (double) area.getWidth() * view.span;
             v = (area.getBottom() - position.y) / area.getHeight();
             shown = true;
         }
@@ -494,26 +639,36 @@ void TunnelRenderer::updateMonoReadout()
 
     if (shown)
     {
-        const auto age = juce::jlimit (0, capture.getCapacity() - 1, (int) ((1.0f - u) * (float) capture.getCapacity()));
+        using Index = capsule::MonoLossCapture::Index;
+
+        // Zoomed out, a point of the picture stands for several moments and shows the worst
+        // of them; the readout is of that same moment, so it says what the colour says.
+        const auto perColumn = capsule::MonoLossCapture::momentsPerColumn (view.span);
+        const auto from = (Index) std::floor (index / (double) perColumn) * perColumn;
         const auto band = juce::jlimit (0, capsule::MonoLossCapture::numBands - 1, (int) (v * (float) capsule::MonoLossCapture::numBands));
 
         capsule::MonoLossReading reading;
 
-        if (capture.read (age, band, reading))
+        if (capture.readAt (capture.worstBetween (from, from + perColumn, band), band, reading))
         {
-            monoSecondsAgo = (float) reading.secondsAgo;
+            monoAtSeconds = reading.seconds;
             monoHz = (float) reading.hz;
             monoLeftDb = reading.dbLeft;
             monoRightDb = reading.dbRight;
             monoLossDb = reading.lossDb;
             monoSignificant = reading.significant;
+            monoBar = reading.bar;
+            monoBeat = reading.beat;
             valid = true;
         }
     }
 
-    monoMarkerU = u;
+    // The picked spot may have been moved out of the picture; its reading stays.
+    const auto u = 1.0 - (view.end - index) / view.span;
+
+    monoMarkerU = (float) u;
     monoMarkerV = v;
-    monoMarkerShown = shown;
+    monoMarkerShown = shown && u >= 0.0 && u <= 1.0;
     monoReadoutValid = valid;
 }
 
@@ -523,6 +678,7 @@ void TunnelRenderer::buildMonoView (int width, int height, float sensitivityDb)
     indices.clear();
 
     const auto area = monoPlotArea();
+    const auto overview = monoOverviewArea();
 
     if (area.isEmpty())
         return;
@@ -531,8 +687,13 @@ void TunnelRenderer::buildMonoView (int width, int height, float sensitivityDb)
     const auto toX = [this] (float x) { return 2.0f * x / (float) getWidth() - 1.0f; };
     const auto toY = [this] (float y) { return 1.0f - 2.0f * y / (float) getHeight(); };
 
-    capture.buildMesh (toX (area.getX()), toX (area.getRight()), toY (area.getBottom()), toY (area.getY()),
-                       sensitivityDb, vertices, indices);
+    const auto view = monoView();
+    const auto left = toX (area.getX()), right = toX (area.getRight());
+    const auto bottom = toY (area.getBottom()), top = toY (area.getY());
+    const auto stripBottom = toY (overview.getBottom()), stripTop = toY (overview.getY());
+
+    capture.buildMesh (left, right, bottom, top, view.end, view.span, sensitivityDb, vertices, indices);
+    capture.buildOverview (left, right, stripBottom, stripTop, sensitivityDb, vertices, indices);
 
     // A straight line across or down the picture, about one and a half screen pixels wide.
     const auto line = [&] (float x0, float y0, float x1, float y1, float alpha)
@@ -549,18 +710,32 @@ void TunnelRenderer::buildMonoView (int width, int height, float sensitivityDb)
             indices.push_back (base + index);
     };
 
-    const auto left = toX (area.getX()), right = toX (area.getRight());
-    const auto bottom = toY (area.getBottom()), top = toY (area.getY());
     const auto& scale = analyzer.getScale();
 
     for (const auto hz : tickHz)
         if (const auto position = monoPositionForFrequency (scale, hz); position >= 0.0f && position <= 1.0f)
             line (left, bottom + position * (top - bottom), right, bottom + position * (top - bottom), 0.09f);
 
-    for (int second = 0; second <= juce::roundToInt (monoSeconds); ++second)
+    // Time marks, at the same places as their labels (see paintMonoView).
+    const auto seconds = viewSeconds.load();
+    const auto step = monoTimeStep (seconds);
+    const auto timeMark = [&] (float secondsFromRight)
     {
-        const auto x = right - (right - left) * (float) second / monoSeconds;
+        const auto x = right - (right - left) * secondsFromRight / seconds;
         line (x, bottom, x, top, 0.09f);
+    };
+
+    if (frozen.load())
+    {
+        const auto endSeconds = view.end * view.secondsPerMoment;
+
+        for (auto time = std::floor (endSeconds / step) * step; time >= endSeconds - seconds && time >= 0.0; time -= step)
+            timeMark ((float) (endSeconds - time));
+    }
+    else
+    {
+        for (auto ago = 0.0f; ago <= seconds; ago += step)
+            timeMark (ago);
     }
 
     if (monoMarkerShown.load())
@@ -571,6 +746,23 @@ void TunnelRenderer::buildMonoView (int width, int height, float sensitivityDb)
 
         line (x, bottom, x, top, alpha);
         line (left, y, right, y, alpha);
+    }
+
+    // A frame on the overview around the stretch that the picture shows.
+    if (const auto recorded = view.recordedEnd - view.first; recorded > 0.0)
+    {
+        const auto place = [&] (double index)
+        {
+            return left + (right - left) * (float) juce::jlimit (0.0, 1.0, (index - view.first) / recorded);
+        };
+
+        const auto from = place (view.end - view.span), to = place (view.end);
+        const auto over = 3.0f / (float) height; // the frame stands a little taller than the strip
+
+        line (from, stripBottom - over, from, stripTop + over, 0.9f);
+        line (to, stripBottom - over, to, stripTop + over, 0.9f);
+        line (from, stripTop + over, to, stripTop + over, 0.9f);
+        line (from, stripBottom - over, to, stripBottom - over, 0.9f);
     }
 }
 
@@ -704,31 +896,23 @@ void TunnelRenderer::openGLContextClosing()
     shader.reset();
 }
 
-int TunnelRenderer::pullAudio (bool afterSilence)
+int TunnelRenderer::pullAudio()
 {
     const auto windowSize = (int) windowLeft.size();
-    const auto capturing = ! frozen.load();
     auto total = 0;
 
-    // The capture places its moments in time by counting samples, so after a pause in the
-    // audio (or after a freeze) it starts again instead of joining two stretches of time.
-    if (restartCapture.exchange (false))
+    if (restartRecording.exchange (false))
         capture.clear();
 
     for (;;)
     {
-        const auto count = processor.readSamples (incomingLeft.data(), incomingRight.data(), (int) incomingLeft.size());
+        const auto count = processor.readSamples (incomingLeft.data(), incomingRight.data(), incomingBar.data(), incomingBeat.data(), (int) incomingLeft.size());
 
         if (count <= 0)
             break;
 
-        if (capturing)
-        {
-            if (afterSilence && total == 0)
-                capture.clear();
-
-            capture.push (incomingLeft.data(), incomingRight.data(), count);
-        }
+        // The recording goes on whether or not the picture is frozen.
+        capture.push (incomingLeft.data(), incomingRight.data(), count, incomingBar.data(), incomingBeat.data());
 
         total += count;
 
@@ -742,6 +926,11 @@ int TunnelRenderer::pullAudio (bool afterSilence)
         append (windowLeft, incomingLeft);
         append (windowRight, incomingRight);
     }
+
+    // For the mouse and the labels on the message thread.
+    recordedFirst = (double) capture.getFirstIndex();
+    recordedEnd = (double) capture.getEndIndex();
+    momentSeconds = capture.getSecondsPerMoment();
 
     return total;
 }
@@ -765,7 +954,7 @@ void TunnelRenderer::renderOpenGL()
 
     // A stopped host stops sending audio. Without this the last sound would be drawn forever.
     capture.setSampleRate (processor.getDisplaySampleRate());
-    secondsWithoutAudio = pullAudio (secondsWithoutAudio > 0.15) > 0 ? 0.0 : secondsWithoutAudio + elapsed;
+    secondsWithoutAudio = pullAudio() > 0 ? 0.0 : secondsWithoutAudio + elapsed;
 
     if (secondsWithoutAudio > 0.15)
     {

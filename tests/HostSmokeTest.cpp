@@ -20,6 +20,25 @@ void check (bool condition, const juce::String& what)
         ++failures;
 }
 
+// A host that is playing: 120 bpm in 4/4, wherever the test has moved it to.
+struct PlayingHost final : juce::AudioPlayHead
+{
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setIsPlaying (true);
+        info.setBpm (120.0);
+        info.setTimeSignature (TimeSignature { 4, 4 });
+        info.setPpqPosition (quarters);
+        info.setPpqPositionOfLastBarStart (std::floor (quarters / 4.0) * 4.0);
+        return info;
+    }
+
+    void advance (int numSamples, double sampleRate) { quarters += 2.0 * numSamples / sampleRate; }
+
+    double quarters = 64.0; // bar 17
+};
+
 juce::AudioProcessorParameter* findParameter (juce::AudioPluginInstance& plugin, const juce::String& name)
 {
     for (auto* parameter : plugin.getParameters())
@@ -124,9 +143,14 @@ int main (int argc, char* argv[])
         {
             check (plugin->hasEditor(), "plugin has a window");
 
+            plugin->releaseResources();
+            plugin->setRateAndBufferSizeDetails (48000.0, 512);
+            plugin->prepareToPlay (48000.0, 512);
+
             // One round per mode, so every view gets drawn: Frequency, Phase, Spikes, Mono.
             for (int round = 1; round <= 4; ++round)
             {
+                const auto holdSteps = 20;
                 if (mode != nullptr)
                     mode->setValue ((float) (round - 1) / 3.0f);
 
@@ -138,20 +162,29 @@ int main (int argc, char* argv[])
                     editor->addToDesktop (juce::ComponentPeer::windowHasTitleBar);
                     editor->setVisible (true);
 
-                    // Keep audio flowing while the window is up, as a DAW would.
+                    // Keep audio flowing while the window is up, as a DAW that is playing would.
                     juce::AudioBuffer<float> buffer (2, 512);
                     juce::MidiBuffer midi;
                     juce::Random random;
+                    PlayingHost host;
+                    plugin->setPlayHead (&host);
 
-                    for (int i = 0; i < 20; ++i)
+                    for (int i = 0; i < holdSteps; ++i)
                     {
-                        for (int channel = 0; channel < 2; ++channel)
-                            for (int s = 0; s < 512; ++s)
-                                buffer.setSample (channel, s, random.nextFloat() - 0.5f);
+                        for (int block = 0; block < 4; ++block) // about as much audio as passes in 40 ms
+                        {
+                            for (int channel = 0; channel < 2; ++channel)
+                                for (int s = 0; s < 512; ++s)
+                                    buffer.setSample (channel, s, random.nextFloat() - 0.5f);
 
-                        plugin->processBlock (buffer, midi);
+                            plugin->processBlock (buffer, midi);
+                            host.advance (512, 48000.0);
+                        }
+
                         juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
                     }
+
+                    plugin->setPlayHead (nullptr);
                 }
 
                 check (created && editor->getWidth() >= 480 && editor->getHeight() >= 360,

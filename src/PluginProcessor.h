@@ -38,8 +38,10 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     /** Called by the display (one reader only). Copies up to maxSamples of the audio
-        that arrived since the last call; returns how many were copied. */
-    int readSamples (float* left, float* right, int maxSamples);
+        that arrived since the last call; returns how many were copied.
+        bar and beat receive, per sample, where in the song it was played: bar 1 is the
+        first bar, beat 1 the start of a bar; bar 0 = the host is not playing or did not say. */
+    int readSamples (float* left, float* right, float* bar, float* beat, int maxSamples);
 
     double getDisplaySampleRate() const { return displaySampleRate.load(); }
 
@@ -50,7 +52,7 @@ private:
 
     static constexpr int fifoSize = 1 << 15;
     juce::AbstractFifo fifo { fifoSize };
-    std::array<std::vector<float>, 2> fifoData;
+    std::array<std::vector<float>, 4> fifoData; // left, right, bar, beat
     std::atomic<double> displaySampleRate { 48000.0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CapsuleScopeProcessor)

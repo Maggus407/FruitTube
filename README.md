@@ -15,7 +15,7 @@ Four display modes, one active at a time. The first three draw into the capsule:
 | Phase | Classic vectorscope. Mono is a vertical line, out-of-phase material spreads sideways. |
 | Spikes | Peak level in each direction around the circle. Mono spikes straight up and down. |
 
-| Mono | Flat view of the last 5 seconds: time runs to the right, bass is at the bottom. Red marks what gets lost when left and right are summed to mono. |
+| Mono | Flat view of a recording of what you play: time runs to the right, bass is at the bottom. Red marks what gets lost when left and right are summed to mono. |
 
 **Speed** sets how fast the history travels, **Sensitivity** scales the picture only.
 
@@ -39,11 +39,23 @@ Mono mode finds the moment and the frequency where a mix loses something in mono
 - The loss compares the mono sum (L + R) / 2 with the average of left and right. A sound in the
   middle loses 0 dB. A sound on one side only, or a wide sound with unrelated left and right,
   loses 3 dB; that is normal and stays blue. Opposite polarity cancels.
-- Click into the picture (or press **Freeze**) to stop it, then click or drag to a spot: the top
-  left shows how long ago it was, the frequency, the level of left and right in dBFS and the
-  change in mono. Double-click or press **Freeze** again to start a new capture.
+- It records while the plugin window is open, in any mode, up to 15 minutes (about 50 MB);
+  after that the oldest part makes room. **Clear** starts a new recording. Closing the window
+  ends the recording.
+- The picture follows the sound and shows the last 5 seconds. The mouse wheel shows more or
+  less time, from 1 second to 10 minutes. Zoomed out, a point of the picture shows the worst
+  of the moments it stands for, so a short cancellation stays visible.
+- The strip under the picture is the whole recording, with the same colours. Click or drag in
+  it to go to that time.
+- Click into the picture (or press **Freeze**) to make it stand still; the recording goes on.
+  Click or drag to a spot: the top left shows its time in the recording, the frequency, the
+  level of left and right in dBFS, the change in mono and, in a word, what that means
+  (centred, leans left, right only, wide, weaker in mono, cancels in mono). While the host is playing it also
+  shows the bar and beat of that spot, so you can find it again in your project (bars are
+  counted with the current time signature). Double-click or press **Freeze** again to return
+  to the live picture.
 - A moment is measured every 1024 samples (about 21 ms at 48 kHz), so the time scale follows
-  the audio, not the frame rate. It is recorded while the plugin window is open, in any mode.
+  the audio, not the frame rate.
 
 ## Installing in FL Studio (Windows)
 

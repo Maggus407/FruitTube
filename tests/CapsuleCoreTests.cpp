@@ -548,10 +548,12 @@ int main()
             return result;
         };
 
-        const auto capture = [&] (double rate, double seconds, const std::function<std::pair<float, float> (int)>& sample)
+        const auto capture = [&] (double rate, double seconds, const std::function<std::pair<float, float> (int)>& sample,
+                                  double maxSeconds = MonoLossCapture::defaultMaxSeconds)
         {
             MonoLossCapture c;
             c.setSampleRate (rate);
+            c.setMaxSeconds (maxSeconds);
             const auto signal = render (rate, seconds, sample);
             c.push (signal.first.data(), signal.second.data(), (int) signal.first.size());
             return c;
@@ -624,7 +626,7 @@ int main()
             check (std::abs (10.0 * std::log10 (mean / mono) - 3.01) < 0.3, "mono loss: unrelated noise left and right loses about 3 dB");
         }
 
-        // Time: the capture holds five seconds, and a fault shows up at the moment it happened.
+        // Time: a recording limited to five seconds holds five seconds, and a fault shows up at the moment it happened.
         {
             const auto bassWithFault = [&] (double rate)
             {
@@ -640,7 +642,7 @@ int main()
 
             for (const auto rate : { 44100.0, 48000.0, 96000.0 })
             {
-                const auto c = capture (rate, 4.0, bassWithFault (rate));
+                const auto c = capture (rate, 4.0, bassWithFault (rate), 5.0);
                 const auto span = c.getCapacity() * c.getSecondsPerMoment();
 
                 // The moment whose window is centred on the given time.
@@ -651,7 +653,7 @@ int main()
                 };
 
                 allRates = allRates
-                        && span >= MonoLossCapture::captureSeconds && span < MonoLossCapture::captureSeconds + 0.05
+                        && span >= 5.0 && span < 5.05
                         && c.getSecondsPerMoment() > 0.015 && c.getSecondsPerMoment() < 0.03
                         && readAt (c, 60.0, ageAt (2.2)).lossDb > 30.0f
                         && readAt (c, 60.0, ageAt (1.7)).lossDb < 0.5f
@@ -661,11 +663,103 @@ int main()
 
             check (allRates, "mono loss: at 44.1, 48 and 96 kHz the capture spans 5 s and a 0.4 s fault is found at its time");
 
-            const auto full = capture (sampleRate, 7.0, bassWithFault (sampleRate));
+            const auto full = capture (sampleRate, 7.0, bassWithFault (sampleRate), 5.0);
             MonoLossReading reading;
-            check (full.getNumMoments() == full.getCapacity() && ! full.read (full.getCapacity(), 0, reading)
-                       && readAt (full, 60.0, full.getCapacity() - 1).lossDb < 0.5f,
-                   "mono loss: after more than 5 s the oldest moments are gone");
+            check (full.getNumMoments() == full.getCapacity() && full.getFirstIndex() > 0
+                       && ! full.readAt (full.getFirstIndex() - 1, 0, reading) && ! full.readAt (full.getEndIndex(), 0, reading)
+                       && full.readAt (full.getFirstIndex(), 0, reading) && std::abs (reading.seconds + 5.0 - 7.0) < 0.05,
+                   "mono loss: a full recording lets go of its oldest moments and keeps counting time");
+        }
+
+        // A long recording: a moment keeps its index, and zoomed out the fault is still there.
+        {
+            const auto signal = render (sampleRate, 20.0, [] (int i)
+            {
+                const auto t = (double) i / sampleRate;
+                const auto v = (float) (0.5 * std::sin (6.283185307179586 * 60.0 * t));
+                return std::pair<float, float> { v, t >= 10.0 && t < 10.2 ? -v : v }; // right flips for 0.2 s
+            });
+
+            MonoLossCapture c;
+            const auto half = (int) signal.first.size() / 2 + 20000;
+            c.push (signal.first.data(), signal.second.data(), half);
+
+            const auto band = bandNear (c, 60.0);
+            const auto fault = c.worstBetween (c.getFirstIndex(), c.getEndIndex(), band);
+            MonoLossReading before, after;
+            check (c.readAt (fault, band, before) && before.lossDb > 30.0f && std::abs (before.seconds - 10.2) < 0.1,
+                   "mono loss: the worst moment of a stretch is the cancelled one, at its time in the recording");
+
+            c.push (signal.first.data() + half, signal.second.data() + half, (int) signal.first.size() - half);
+            check (c.readAt (fault, band, after) && after.lossDb == before.lossDb && after.seconds == before.seconds
+                       && after.secondsAgo > before.secondsAgo + 9.0 && c.getFirstIndex() == 0,
+                   "mono loss: a moment keeps its index and its time while the recording goes on");
+
+            const auto isRed = [] (const Vertex& v) { return v.r > 0.3f && v.r > 3.0f * v.g && v.r > 3.0f * v.b; };
+            std::vector<Vertex> vertices;
+            std::vector<std::uint32_t> indices;
+
+            // The whole 20 s in one picture: three moments share a point.
+            const auto span = (double) c.getNumMoments();
+            c.buildMesh (-1.0f, 1.0f, -1.0f, 1.0f, (double) c.getEndIndex(), span, 0.0f, vertices, indices);
+            const auto reds = std::count_if (vertices.begin(), vertices.end(), isRed);
+            check (MonoLossCapture::momentsPerColumn (span) == 3 && vertices.size() <= (size_t) MonoLossCapture::maxColumns * MonoLossCapture::numBands
+                       && vertices.size() > (size_t) 300 * MonoLossCapture::numBands && reds > 0
+                       && std::all_of (vertices.begin(), vertices.end(), [&] (const Vertex& v) { return ! isRed (v) || std::abs (v.x - 0.02f) < 0.06f; })
+                       && std::all_of (indices.begin(), indices.end(), [&] (std::uint32_t i) { return i < vertices.size(); }),
+                   "mono loss: zoomed out to 20 s, a 0.2 s fault is still red, in the middle of the picture");
+
+            // One second somewhere before the fault: nothing red, and nothing outside the picture.
+            vertices.clear();
+            indices.clear();
+            c.buildMesh (-1.0f, 1.0f, -1.0f, 1.0f, 5.0 / c.getSecondsPerMoment(), 1.0 / c.getSecondsPerMoment(), 0.0f, vertices, indices);
+            check (std::none_of (vertices.begin(), vertices.end(), isRed) && vertices.size() >= (size_t) 45 * MonoLossCapture::numBands
+                       && std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v) { return std::abs (v.x) <= 1.0f; }),
+                   "mono loss: a stretch before the fault shows no red and stays inside its area");
+
+            vertices.clear();
+            indices.clear();
+            c.buildOverview (-1.0f, 1.0f, -1.0f, 1.0f, 0.0f, vertices, indices);
+            check (vertices.size() == (size_t) MonoLossCapture::maxColumns * 4 && indices.size() == (size_t) MonoLossCapture::maxColumns * 6
+                       && std::any_of (vertices.begin(), vertices.end(), isRed)
+                       && std::all_of (vertices.begin(), vertices.end(), [&] (const Vertex& v) { return ! isRed (v) || std::abs (v.x - 0.02f) < 0.06f; }),
+                   "mono loss: the overview of the whole recording marks the fault at its place");
+
+            c.clear();
+            check (c.getNumMoments() == 0 && c.getEndIndex() == 0 && ! c.readAt (0, 0, after), "mono loss: clear starts a new recording");
+        }
+
+        // Place in the song: at 120 bpm in 4/4 the fault from 2.0 to 2.4 s starts on bar 2, beat 1.
+        {
+            const auto signal = render (sampleRate, 4.0, [] (int i)
+            {
+                const auto t = (double) i / sampleRate;
+                const auto v = (float) std::sin (6.283185307179586 * 60.0 * t);
+                return std::pair<float, float> { v, t >= 2.0 && t < 2.4 ? -v : v };
+            });
+
+            std::vector<float> bar, beat;
+            for (size_t i = 0; i < signal.first.size(); ++i)
+            {
+                const auto beats = 2.0 * (double) i / sampleRate;
+                bar.push_back ((float) (std::floor (beats / 4.0) + 1.0));
+                beat.push_back ((float) (std::fmod (beats, 4.0) + 1.0));
+            }
+
+            MonoLossCapture placed, unplaced;
+            placed.push (signal.first.data(), signal.second.data(), (int) signal.first.size(), bar.data(), beat.data());
+            unplaced.push (signal.first.data(), signal.second.data(), (int) signal.first.size());
+
+            // The cancelled moment nearest to the middle of the fault.
+            auto found = MonoLossReading();
+            for (int age = 0; age < placed.getNumMoments(); ++age)
+                if (const auto r = readAt (placed, 60.0, age); r.lossDb > 30.0f && std::abs (r.beat - 1.4f) < std::abs (found.beat - 1.4f))
+                    found = r;
+
+            check (found.bar == 2 && std::abs (found.beat - 1.4f) < 0.03f, "mono loss: a fault is reported with the bar and beat it was played at");
+            check (readAt (placed, 60.0, placed.getNumMoments() - 1).bar == 0 || readAt (placed, 60.0, placed.getNumMoments() - 1).bar == 1,
+                   "mono loss: the oldest moment lies in bar 1 or before the song started");
+            check (readAt (unplaced, 60.0).bar == 0, "mono loss: without a host position no bar is reported");
         }
 
         // The moments do not depend on the size of the blocks the audio arrives in.
@@ -715,13 +809,13 @@ int main()
 
             std::vector<Vertex> vertices;
             std::vector<std::uint32_t> indices;
-            c.buildMesh (-0.8f, 0.9f, -0.7f, 0.6f, 0.0f, vertices, indices);
+            c.buildMesh (-0.8f, 0.9f, -0.7f, 0.6f, (double) c.getEndIndex(), (double) c.getNumMoments(), 0.0f, vertices, indices);
 
             const auto inside = std::all_of (vertices.begin(), vertices.end(), [] (const Vertex& v)
             {
                 return v.x >= -0.8f && v.x <= 0.9f && v.y >= -0.7f && v.y <= 0.6f;
             });
-            const auto newestAtTheRight = std::max_element (vertices.begin(), vertices.end(), [] (const Vertex& a, const Vertex& b) { return a.x < b.x; })->x > 0.89f;
+            const auto newestAtTheRight = std::max_element (vertices.begin(), vertices.end(), [] (const Vertex& a, const Vertex& b) { return a.x < b.x; })->x > 0.87f;
 
             check (vertices.size() == (size_t) c.getNumMoments() * MonoLossCapture::numBands && inside && newestAtTheRight
                        && indices.size() % 3 == 0 && ! indices.empty()

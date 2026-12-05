@@ -84,6 +84,51 @@ void CapsuleScopeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         std::copy_n (right, scope.blockSize1, fifoData[1].begin() + scope.startIndex1);
         std::copy_n (left + scope.blockSize1, scope.blockSize2, fifoData[0].begin() + scope.startIndex2);
         std::copy_n (right + scope.blockSize1, scope.blockSize2, fifoData[1].begin() + scope.startIndex2);
+
+        // Where in the song this block is played, so a moment in the Mono view can be found again.
+        auto known = false;
+        auto firstBar = 0.0, beatInBar = 0.0, beatsPerSample = 0.0, beatsPerBar = 4.0;
+
+        if (auto* head = getPlayHead())
+        {
+            if (const auto position = head->getPosition(); position.hasValue() && position->getIsPlaying())
+            {
+                const auto quarters = position->getPpqPosition();
+                const auto tempo = position->getBpm();
+
+                if (quarters.hasValue() && tempo.hasValue() && getSampleRate() > 0.0)
+                {
+                    const auto signature = position->getTimeSignature().orFallback (juce::AudioPlayHead::TimeSignature { 4, 4 });
+                    const auto quartersPerBeat = 4.0 / (double) juce::jmax (1, signature.denominator);
+                    beatsPerBar = (double) juce::jmax (1, signature.numerator);
+
+                    // Bars are counted as if the whole song had this time signature.
+                    const auto quartersPerBar = beatsPerBar * quartersPerBeat;
+                    const auto barStart = position->getPpqPositionOfLastBarStart()
+                                              .orFallback (std::floor (*quarters / quartersPerBar) * quartersPerBar);
+
+                    firstBar = std::round (barStart / quartersPerBar) + 1.0;
+                    beatInBar = (*quarters - barStart) / quartersPerBeat;
+                    beatsPerSample = *tempo / 60.0 / getSampleRate() / quartersPerBeat;
+                    known = true;
+                }
+            }
+        }
+
+        const auto place = [&] (int start, int count, int offset)
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                const auto beats = beatInBar + beatsPerSample * (double) (offset + i);
+                const auto bars = std::floor (beats / beatsPerBar);
+
+                fifoData[2][(size_t) (start + i)] = known ? (float) juce::jmax (1.0, firstBar + bars) : 0.0f;
+                fifoData[3][(size_t) (start + i)] = (float) (beats - bars * beatsPerBar + 1.0);
+            }
+        };
+
+        place (scope.startIndex1, scope.blockSize1, 0);
+        place (scope.startIndex2, scope.blockSize2, scope.blockSize1);
     }
 
     // The standalone app listens to an input device; playing that back out would feed back.
@@ -91,14 +136,16 @@ void CapsuleScopeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         buffer.clear();
 }
 
-int CapsuleScopeProcessor::readSamples (float* left, float* right, int maxSamples)
+int CapsuleScopeProcessor::readSamples (float* left, float* right, float* bar, float* beat, int maxSamples)
 {
     const auto scope = fifo.read (juce::jmin (maxSamples, fifo.getNumReady()));
+    const std::array<float*, 4> destinations { left, right, bar, beat };
 
-    std::copy_n (fifoData[0].begin() + scope.startIndex1, scope.blockSize1, left);
-    std::copy_n (fifoData[1].begin() + scope.startIndex1, scope.blockSize1, right);
-    std::copy_n (fifoData[0].begin() + scope.startIndex2, scope.blockSize2, left + scope.blockSize1);
-    std::copy_n (fifoData[1].begin() + scope.startIndex2, scope.blockSize2, right + scope.blockSize1);
+    for (size_t i = 0; i < destinations.size(); ++i)
+    {
+        std::copy_n (fifoData[i].begin() + scope.startIndex1, scope.blockSize1, destinations[i]);
+        std::copy_n (fifoData[i].begin() + scope.startIndex2, scope.blockSize2, destinations[i] + scope.blockSize1);
+    }
 
     return scope.blockSize1 + scope.blockSize2;
 }
