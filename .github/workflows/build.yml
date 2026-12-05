@@ -1,4 +1,4 @@
-name: Build and publish VST3
+name: Build and publish
 
 on:
   push:
@@ -45,24 +45,45 @@ jobs:
 
       - name: Build and test
         run: |
-          cmake --build build --config Release --target CapsuleCoreTests HostSmokeTest --parallel 3
+          targets=(CapsuleCoreTests HostSmokeTest ClapLoadTest)
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            targets+=(CapsuleScope_AU)
+          fi
+          cmake --build build --config Release --target "${targets[@]}" --parallel 3
           ctest --test-dir build -C Release --output-on-failure
 
-      - name: Package the VST3 bundle
-        working-directory: build/CapsuleScope_artefacts/Release/VST3
+      # One zip per format: <platform>.zip is the VST3, the others name their format.
+      - name: Package the plugin bundles
+        working-directory: build/CapsuleScope_artefacts/Release
         run: |
+          package() { # package <folder> <bundle> <zip>
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              lipo "$1/$2/Contents/MacOS/CapsuleScope" -verify_arch arm64 x86_64
+              codesign --force --sign - "$1/$2"
+              codesign --verify --deep --strict "$1/$2"
+            fi
+            (cd "$1" && cmake -E tar cf "$GITHUB_WORKSPACE/$3" --format=zip "$2")
+          }
+          package VST3 CapsuleScope.vst3 "${{ matrix.platform }}.zip"
+          package CLAP CapsuleScope.clap "${{ matrix.platform }}-clap.zip"
           if [[ "$RUNNER_OS" == macOS ]]; then
-            lipo CapsuleScope.vst3/Contents/MacOS/CapsuleScope -verify_arch arm64 x86_64
-            codesign --force --sign - CapsuleScope.vst3
-            codesign --verify --deep --strict CapsuleScope.vst3
+            package AU CapsuleScope.component macos-au.zip
           fi
-          cmake -E tar cf "$GITHUB_WORKSPACE/${{ matrix.platform }}.zip" --format=zip CapsuleScope.vst3
+
+      # Apple's own checker loads the Audio Unit like Logic or GarageBand would.
+      - name: Validate the Audio Unit
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/CapsuleScope_artefacts/Release/AU/CapsuleScope.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Cps1 Cpsc
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
           path: |
-            ${{ matrix.platform }}.zip
+            ${{ matrix.platform }}*.zip
             build/release-version.txt
           if-no-files-found: error
           compression-level: 0
@@ -85,7 +106,7 @@ jobs:
         with:
           pattern: release-*
           path: packages
-      - name: Publish all three downloads to soundplugin.org
+      - name: Publish every download to soundplugin.org
         env:
           SOUNDPLUGIN_TOKEN: ${{ secrets.SOUNDPLUGIN_TOKEN }}
         run: |
@@ -98,4 +119,8 @@ jobs:
           scripts/publish-release.sh capsulescope "$version" notes.txt \
             windows/vst3=packages/release-windows/windows.zip \
             macos/vst3=packages/release-macos/macos.zip \
-            linux/vst3=packages/release-linux/linux.zip
+            linux/vst3=packages/release-linux/linux.zip \
+            windows/clap=packages/release-windows/windows-clap.zip \
+            macos/clap=packages/release-macos/macos-clap.zip \
+            linux/clap=packages/release-linux/linux-clap.zip \
+            macos/au=packages/release-macos/macos-au.zip

@@ -20,6 +20,12 @@ FetchContent_Declare(JUCE
     GIT_SHALLOW    ON)
 FetchContent_MakeAvailable(JUCE)
 
+# JUCE has no CLAP format of its own; this adds one to a JUCE plugin.
+FetchContent_Declare(clap-juce-extensions
+    GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+    GIT_TAG        1a1f724153f7fe9960804b045d8d708f3eb29ac3)
+FetchContent_MakeAvailable(clap-juce-extensions)
+
 # Pure C++ analysis and geometry: no JUCE, so it can be unit tested on its own.
 add_library(CapsuleCore STATIC
     src/Fft.cpp
@@ -34,12 +40,18 @@ set(CAPSULESCOPE_PATCH_VERSION "${PROJECT_VERSION_PATCH}" CACHE STRING "Release 
 set(plugin_version "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${CAPSULESCOPE_PATCH_VERSION}")
 file(WRITE "${CMAKE_BINARY_DIR}/release-version.txt" "${plugin_version}\n")
 
+# Audio Units exist on macOS only.
+set(plugin_formats VST3 Standalone)
+if(APPLE)
+    list(APPEND plugin_formats AU)
+endif()
+
 juce_add_plugin(CapsuleScope
     VERSION "${plugin_version}"
     COMPANY_NAME "CapsuleScope"
     PLUGIN_MANUFACTURER_CODE Cpsc
     PLUGIN_CODE Cps1
-    FORMATS VST3 Standalone
+    FORMATS ${plugin_formats}
     PRODUCT_NAME "CapsuleScope"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
@@ -59,6 +71,10 @@ target_compile_definitions(CapsuleScope PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+clap_juce_extensions_plugin(TARGET CapsuleScope
+    CLAP_ID "org.soundplugin.capsulescope"
+    CLAP_FEATURES audio-effect analyzer stereo)
 
 # JACK support needs the JACK headers, which only the Linux development machine has.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -96,3 +112,11 @@ add_test(NAME HostSmokeTest
     COMMAND HostSmokeTest
         "$<TARGET_GENEX_EVAL:CapsuleScope_VST3,$<TARGET_PROPERTY:CapsuleScope_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>"
         "$<$<BOOL:${CAPSULESCOPE_HOST_TEST_NO_EDITOR}>:--no-editor>")
+
+# Loads the built CLAP and checks what it announces to a host.
+add_executable(ClapLoadTest tests/ClapLoadTest.cpp)
+target_link_libraries(ClapLoadTest PRIVATE clap ${CMAKE_DL_LIBS})
+add_dependencies(ClapLoadTest CapsuleScope_CLAP)
+add_test(NAME ClapLoadTest
+    COMMAND ClapLoadTest
+        "$<TARGET_GENEX_EVAL:CapsuleScope_CLAP,$<TARGET_PROPERTY:CapsuleScope_CLAP,JUCE_PLUGIN_ARTEFACT_FILE>>")
