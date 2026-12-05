@@ -2,5 +2,5 @@ build/
 .cache/
 test-audio/
 dist/
-site/CapsuleScope-Windows.zip
+site/CapsuleScope-*.zip
 site/version.json

@@ -19,13 +19,18 @@
   h1 { font-size: 2.2rem; margin: 0 0 4px; letter-spacing: -0.02em; }
   .lead { color: var(--muted); margin: 0 0 28px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
-  button {
+  button, .download {
+    display: block; text-align: center; text-decoration: none;
     width: 100%; padding: 16px; border: 0; border-radius: 10px; cursor: pointer;
     background: var(--accent); color: var(--accent-ink); font: 600 1.15rem system-ui, "Segoe UI", sans-serif;
   }
-  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:hover:not(:disabled), .download:hover { filter: brightness(1.08); }
   button:disabled { background: var(--line); color: var(--muted); cursor: default; }
+  button.second { background: transparent; color: var(--accent); border: 1px solid var(--line); font-size: 1rem; padding: 12px; }
+  button.second:disabled { color: var(--muted); }
   .build { color: var(--muted); font-size: 0.9rem; margin: 12px 0 0; text-align: center; }
+  .sum { color: var(--muted); font-size: 0.78rem; margin: 6px 0 0; text-align: center; word-break: break-all; }
+  ul { margin: 0; padding-left: 22px; }
   h2 { font-size: 1rem; margin: 30px 0 8px; }
   ol { margin: 0; padding-left: 22px; }
   li { margin: 6px 0; }
@@ -41,36 +46,55 @@
   <p class="lead">3D-Stereo-Visualizer für FL Studio (Windows, 64 Bit)</p>
 
   <div class="panel">
-    <button id="install" disabled>Installieren</button>
+    <a class="download" id="download" href="CapsuleScope-Windows.zip">Zip herunterladen</a>
     <p class="build" id="build" hidden></p>
+    <p class="sum" id="sum" hidden></p>
   </div>
 
-  <h2>So geht's</h2>
+  <h2>Installieren</h2>
   <ol>
-    <li>FL Studio schließen, falls es läuft. Hängt es unsichtbar im Hintergrund fest, bietet die
-        Installation an, es zu beenden oder trotzdem weiterzumachen.</li>
-    <li>Auf <b>Installieren</b> klicken und die heruntergeladene Datei
-        <code>CapsuleScope-Install.bat</code> öffnen.</li>
-    <li>Windows fragt zweimal nach: bei „Der Computer wurde durch Windows geschützt“ auf
-        <b>Weitere Informationen → Trotzdem ausführen</b>, danach die Admin-Abfrage mit <b>Ja</b> bestätigen.</li>
+    <li>FL Studio schließen.</li>
+    <li>Die Zip-Datei entpacken.</li>
+    <li>Den Ordner <code>CapsuleScope.vst3</code> nach
+        <code>C:\Program Files\Common Files\VST3</code> kopieren. Windows fragt dabei nach Admin-Rechten.</li>
     <li>In FL Studio: <b>Options → Manage plugins → Find installed plugins</b>.</li>
     <li>Im Mixer einen freien Effekt-Slot anklicken und <b>CapsuleScope</b> wählen, zum Beispiel auf dem Master.</li>
   </ol>
 
-  <h2>Gut zu wissen</h2>
+  <h2>Entfernen</h2>
+  <p class="note">
+    FL Studio schließen und den Ordner <code>C:\Program Files\Common Files\VST3\CapsuleScope.vst3</code>
+    löschen. Mehr legt CapsuleScope nicht auf dem Rechner ab.
+  </p>
+
+  <h2>Getestet mit</h2>
+  <p class="note" id="tested">Für diesen Build ist noch kein Test eingetragen.</p>
+
+  <div id="changes-block" hidden>
+    <h2>Zuletzt geändert</h2>
+    <ul class="note" id="changes"></ul>
+  </div>
+
+  <h2>Automatisch installieren (nur im WG-Netz)</h2>
+  <p><button class="second" id="install" disabled>Installationsdatei herunterladen</button></p>
+  <ol>
+    <li>FL Studio schließen, falls es läuft. Hängt es unsichtbar im Hintergrund fest, bietet die
+        Installation an, es zu beenden oder trotzdem weiterzumachen.</li>
+    <li>Auf den Knopf klicken und die heruntergeladene Datei
+        <code>CapsuleScope-Install.bat</code> öffnen.</li>
+    <li>Windows fragt zweimal nach: bei „Der Computer wurde durch Windows geschützt“ auf
+        <b>Weitere Informationen → Trotzdem ausführen</b>, danach die Admin-Abfrage mit <b>Ja</b> bestätigen.</li>
+    <li>Danach in FL Studio wie oben: <b>Find installed plugins</b>.</li>
+  </ol>
   <p class="note">
     Die Datei lädt das Plugin von diesem Rechner im WG-Netz und legt es nach
-    <code>C:\Program Files\Common Files\VST3</code>. Für ein Update einfach wieder hier auf
-    Installieren klicken. Falls der Browser den Download zurückhält, „Behalten“ wählen.
-  </p>
-  <p class="note">
-    Lieber von Hand? <a href="CapsuleScope-Windows.zip">Zip herunterladen</a>, entpacken und den Ordner
-    <code>CapsuleScope.vst3</code> in den Ordner oben kopieren.
+    <code>C:\Program Files\Common Files\VST3</code>. Falls der Browser den Download zurückhält, „Behalten“ wählen.
   </p>
 </main>
 
 <script>
 const button = document.getElementById('install');
+const download = document.getElementById('download');
 const buildLine = document.getElementById('build');
 let build = null;
 
@@ -91,7 +115,7 @@ function installerText (origin, info) {
     '  exit /b',
     ')',
     '',
-    `set "URL=${origin}/CapsuleScope-Windows.zip"`,
+    `set "URL=${origin}/${info.file}"`,
     `set "SHA=${info.sha256}"`,
     'set "DEST=%CommonProgramFiles%\\VST3"',
     'set "ZIP=%TEMP%\\CapsuleScope-Windows.zip"',
@@ -165,8 +189,32 @@ function installerText (origin, info) {
 }
 
 function showBuild (info) {
+  // Builds published before the zip carried its version in the name.
+  info.file = info.file || 'CapsuleScope-Windows.zip';
+
   build = info;
   button.disabled = false;
+  download.href = info.file;
+
+  const megabytes = (info.size / 1048576).toFixed(1).replace('.', ',');
+  buildLine.textContent = `${info.version ? 'Version ' + info.version + ', ' : ''}Build ${info.commit}`
+                        + ` vom ${new Date(info.builtAt).toLocaleDateString('de-DE')}, Windows 64 Bit, ${megabytes} MB`;
+  buildLine.hidden = false;
+
+  const sum = document.getElementById('sum');
+  sum.textContent = `SHA-256: ${info.sha256}`;
+  sum.hidden = false;
+
+  if (info.testedWith)
+    document.getElementById('tested').textContent = info.testedWith;
+
+  const changes = document.getElementById('changes');
+  for (const change of info.changes || []) {
+    const item = document.createElement('li');
+    item.textContent = change;
+    changes.appendChild(item);
+  }
+  document.getElementById('changes-block').hidden = ! changes.children.length;
 }
 
 async function loadBuild () {
@@ -177,6 +225,7 @@ async function loadBuild () {
   } catch {
     build = null;
     button.disabled = true;
+    download.removeAttribute('href');
     buildLine.textContent = 'Gerade ist kein Build verfügbar. Bitte später noch einmal versuchen.';
     buildLine.classList.add('warn');
     buildLine.hidden = false;

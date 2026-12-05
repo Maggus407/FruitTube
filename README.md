@@ -60,8 +60,19 @@ the monitor of your output device to the app's input in a PipeWire patchbay (for
 
 `scripts/setup-site-server.sh` serves `site/` on port 8080 and starts a timer that fetches the
 newest successful Windows build from GitHub Actions every 5 minutes (`scripts/publish-site.sh`).
-The page's Install button hands out a small `.bat` that downloads the plugin from the same
-address and unpacks it into `C:\Program Files\Common Files\VST3`.
+The page offers the build as `CapsuleScope-<version>-<commit>-Windows-x64.zip` with its checksum,
+the steps to install and remove it by hand, and the latest changes. For the local network it also
+hands out a small `.bat` that downloads the plugin from the same address and unpacks it into
+`C:\Program Files\Common Files\VST3`.
+
+To offer one build that you have tested instead of whatever is newest:
+
+```
+scripts/publish-site.sh --run <GitHub Actions run id> --tested "FL Studio 2025, Windows 11"
+```
+
+The timer then leaves the website alone until `scripts/publish-site.sh --latest` removes the pin.
+The version comes from `project(CapsuleScope VERSION ...)` in `CMakeLists.txt`.
 
 Needs `gh` (logged in) and `python3`; the repository is expected at `~/FruityPlugin`.
 
