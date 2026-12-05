@@ -1,0 +1,7 @@
+[Unit]
+Description=Put the newest CapsuleScope Windows build onto the install website
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/FruityPlugin/scripts/publish-site.sh

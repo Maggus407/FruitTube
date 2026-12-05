@@ -1,0 +1,10 @@
+[Unit]
+Description=CapsuleScope install website (port 8080, local network)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -m http.server 8080 --directory %h/FruityPlugin/site
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

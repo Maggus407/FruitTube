@@ -1,7 +1,11 @@
 # CapsuleScope
 
-A 3D stereo visualizer plugin (VST3). You look into a round tunnel; the sound draws a
-shape in the circle and the shapes fly toward you and out of view. It does not change the audio.
+A 3D stereo visualizer plugin (VST3). You look at a see-through capsule from the side; the sound
+draws a shape at its front end, live, and copies of that shape drift to the back as history.
+It does not change the audio.
+
+Drag with the mouse to turn the capsule, use the wheel to move closer or away, double-click to
+reset the view.
 
 Three display modes, one active at a time:
 
@@ -11,7 +15,7 @@ Three display modes, one active at a time:
 | Phase | Classic vectorscope. Mono is a vertical line, out-of-phase material spreads sideways. |
 | Spikes | Peak level in each direction around the circle. Mono spikes straight up and down. |
 
-**Speed** sets how fast the shapes travel, **Sensitivity** scales the picture only.
+**Speed** sets how fast the history travels, **Sensitivity** scales the picture only.
 
 ## Installing in FL Studio (Windows)
 
@@ -38,6 +42,15 @@ It listens to an audio input and stays silent itself. On first start click **Set
 yellow bar and untick "Mute audio input". To watch whatever your computer is playing, connect
 the monitor of your output device to the app's input in a PipeWire patchbay (for example qpwgraph).
 `CAPSULESCOPE_START_MODE=0|1|2` picks the mode at launch.
+
+## Install website (local network)
+
+`scripts/setup-site-server.sh` serves `site/` on port 8080 and starts a timer that fetches the
+newest successful Windows build from GitHub Actions every 5 minutes (`scripts/publish-site.sh`).
+The page's Install button hands out a small `.bat` that downloads the plugin from the same
+address and unpacks it into `C:\Program Files\Common Files\VST3`.
+
+Needs `gh` (logged in) and `python3`; the repository is expected at `~/FruityPlugin`.
 
 ## Windows build
 

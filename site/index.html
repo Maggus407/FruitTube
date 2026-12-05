@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CapsuleScope installieren</title>
+<style>
+  :root {
+    --bg: #0b0d12; --panel: #141821; --line: #252b38;
+    --text: #e8ebf2; --muted: #98a1b3; --accent: #5ee0c1; --accent-ink: #06231c; --warn: #f2b866;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 16px/1.55 system-ui, "Segoe UI", sans-serif;
+    display: flex; justify-content: center; padding: 6vh 20px;
+  }
+  main { width: 100%; max-width: 620px; }
+  h1 { font-size: 2.2rem; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .lead { color: var(--muted); margin: 0 0 28px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
+  button {
+    width: 100%; padding: 16px; border: 0; border-radius: 10px; cursor: pointer;
+    background: var(--accent); color: var(--accent-ink); font: 600 1.15rem system-ui, "Segoe UI", sans-serif;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { background: var(--line); color: var(--muted); cursor: default; }
+  .build { color: var(--muted); font-size: 0.9rem; margin: 12px 0 0; text-align: center; }
+  h2 { font-size: 1rem; margin: 30px 0 8px; }
+  ol { margin: 0; padding-left: 22px; }
+  li { margin: 6px 0; }
+  .note { color: var(--muted); font-size: 0.92rem; }
+  .warn { color: var(--warn); }
+  code { background: #1d2330; padding: 1px 6px; border-radius: 5px; font-size: 0.9em; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>CapsuleScope</h1>
+  <p class="lead">3D-Stereo-Visualizer für FL Studio (Windows, 64 Bit)</p>
+
+  <div class="panel">
+    <button id="install" disabled>Installieren</button>
+    <p class="build" id="build" hidden></p>
+  </div>
+
+  <h2>So geht's</h2>
+  <ol>
+    <li>FL Studio schließen, falls es läuft. Hängt es unsichtbar im Hintergrund fest, bietet die
+        Installation an, es zu beenden oder trotzdem weiterzumachen.</li>
+    <li>Auf <b>Installieren</b> klicken und die heruntergeladene Datei
+        <code>CapsuleScope-Install.bat</code> öffnen.</li>
+    <li>Windows fragt zweimal nach: bei „Der Computer wurde durch Windows geschützt“ auf
+        <b>Weitere Informationen → Trotzdem ausführen</b>, danach die Admin-Abfrage mit <b>Ja</b> bestätigen.</li>
+    <li>In FL Studio: <b>Options → Manage plugins → Find installed plugins</b>.</li>
+    <li>Im Mixer einen freien Effekt-Slot anklicken und <b>CapsuleScope</b> wählen, zum Beispiel auf dem Master.</li>
+  </ol>
+
+  <h2>Gut zu wissen</h2>
+  <p class="note">
+    Die Datei lädt das Plugin von diesem Rechner im WG-Netz und legt es nach
+    <code>C:\Program Files\Common Files\VST3</code>. Für ein Update einfach wieder hier auf
+    Installieren klicken. Falls der Browser den Download zurückhält, „Behalten“ wählen.
+  </p>
+  <p class="note">
+    Lieber von Hand? <a href="CapsuleScope-Windows.zip">Zip herunterladen</a>, entpacken und den Ordner
+    <code>CapsuleScope.vst3</code> in den Ordner oben kopieren.
+  </p>
+</main>
+
+<script>
+const button = document.getElementById('install');
+const buildLine = document.getElementById('build');
+let build = null;
+
+// The installer is written here, in the browser, so it always downloads from the address
+// this page was opened with. Moving the website to another machine needs no change.
+// It deliberately contains plain ASCII only: Windows reads .bat files in a legacy code page.
+function installerText (origin, info) {
+  return [
+    '@echo off',
+    'setlocal',
+    'title CapsuleScope installieren',
+    '',
+    'rem Writing to the shared VST3 folder needs admin rights, so restart elevated.',
+    'net session >nul 2>&1',
+    'if errorlevel 1 (',
+    '  echo Bitte die Windows-Abfrage mit "Ja" bestaetigen ...',
+    '  powershell -NoProfile -Command "Start-Process -FilePath \'%~f0\' -Verb RunAs"',
+    '  exit /b',
+    ')',
+    '',
+    `set "URL=${origin}/CapsuleScope-Windows.zip"`,
+    `set "SHA=${info.sha256}"`,
+    'set "DEST=%CommonProgramFiles%\\VST3"',
+    'set "ZIP=%TEMP%\\CapsuleScope-Windows.zip"',
+    '',
+    'rem A hung or half-closed FL Studio must never block the installation: always offer a way on.',
+    ':check_fl',
+    'tasklist /fi "imagename eq FL64.exe" 2>nul | find /i "FL64.exe" >nul',
+    'if errorlevel 1 goto fl_closed',
+    'echo.',
+    'echo Windows meldet, dass FL Studio noch laeuft, vielleicht unsichtbar im Hintergrund:',
+    'tasklist /fi "imagename eq FL64.exe" /fo list 2>nul | findstr /i "PID Sitzung Session"',
+    'echo.',
+    'echo   [N] Nochmal pruefen, nachdem FL Studio geschlossen wurde',
+    'echo   [B] FL Studio jetzt beenden. Nicht gespeicherte Aenderungen gehen verloren!',
+    'echo   [T] Trotzdem installieren',
+    'choice /c NBT /n /m "Bitte N, B oder T druecken: "',
+    'if errorlevel 3 goto fl_closed',
+    'if errorlevel 2 (',
+    '  taskkill /f /im FL64.exe >nul 2>&1',
+    '  timeout /t 2 /nobreak >nul',
+    ')',
+    'goto check_fl',
+    '',
+    ':fl_closed',
+    `echo Lade CapsuleScope (Build ${info.commit}) ...`,
+    'curl.exe -fsSL -o "%ZIP%" "%URL%"',
+    'if errorlevel 1 goto fail_download',
+    '',
+    'powershell -NoProfile -Command "if ((Get-FileHash -Algorithm SHA256 -LiteralPath $env:ZIP).Hash -ne $env:SHA) { exit 1 }"',
+    'if errorlevel 1 goto fail_download',
+    '',
+    'echo Installiere nach "%DEST%" ...',
+    'if not exist "%DEST%" mkdir "%DEST%"',
+    'if exist "%DEST%\\CapsuleScope.vst3" rmdir /s /q "%DEST%\\CapsuleScope.vst3"',
+    'if exist "%DEST%\\CapsuleScope.vst3" goto fail_locked',
+    'tar.exe -xf "%ZIP%" -C "%DEST%"',
+    'if errorlevel 1 goto fail_install',
+    'if not exist "%DEST%\\CapsuleScope.vst3\\Contents\\x86_64-win\\CapsuleScope.vst3" goto fail_install',
+    'del "%ZIP%" >nul 2>&1',
+    '',
+    'echo.',
+    'echo Fertig! CapsuleScope ist installiert.',
+    'echo In FL Studio: Options - Manage plugins - Find installed plugins.',
+    'echo.',
+    'pause',
+    'exit /b 0',
+    '',
+    ':fail_download',
+    'echo.',
+    'echo Download fehlgeschlagen. Laeuft der Rechner mit der Website und bist du im WG-Netz?',
+    'echo Adresse: %URL%',
+    'goto fail',
+    '',
+    ':fail_locked',
+    'echo.',
+    'echo Die alte Version laesst sich nicht entfernen, weil ein Programm sie noch benutzt.',
+    'echo Bitte alle Musikprogramme schliessen und die Installation noch einmal starten.',
+    'echo Haengt FL Studio unsichtbar fest: Task-Manager - Details - FL64.exe - Task beenden.',
+    'goto fail',
+    '',
+    ':fail_install',
+    'echo.',
+    'echo Entpacken fehlgeschlagen. Bitte die Installation noch einmal starten.',
+    '',
+    ':fail',
+    'echo.',
+    'pause',
+    'exit /b 1',
+    '',
+  ].join('\r\n');
+}
+
+function showBuild (info) {
+  build = info;
+  button.disabled = false;
+}
+
+async function loadBuild () {
+  try {
+    const response = await fetch('version.json', { cache: 'no-store' });
+    if (! response.ok) throw new Error(response.status);
+    showBuild(await response.json());
+  } catch {
+    build = null;
+    button.disabled = true;
+    buildLine.textContent = 'Gerade ist kein Build verfügbar. Bitte später noch einmal versuchen.';
+    buildLine.classList.add('warn');
+    buildLine.hidden = false;
+  }
+}
+
+button.addEventListener('click', () => {
+  if (! build) return;
+  const blob = new Blob([installerText(location.origin, build)], { type: 'application/octet-stream' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'CapsuleScope-Install.bat';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+});
+
+loadBuild();
+</script>
+</body>
+</html>
